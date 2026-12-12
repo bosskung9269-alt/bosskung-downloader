@@ -161,7 +161,42 @@ select {
 }
 .modal-progress span { display: block; margin-top: 8px; font-size: 12.5px; text-align: center; }
 .modal-icon.up { font-size: 20px; }
-.tools .ver { opacity: .6; font-size: 11px; margin-left: 2px; }
+
+/* hamburger menu */
+.menu-wrap { position: relative; }
+.menu-btn {
+  position: relative; width: 40px; height: 40px; padding: 0; border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  background: transparent; border: 1px solid var(--line); cursor: pointer; transition: background .15s, border-color .15s;
+}
+.menu-btn:hover, .menu-btn[aria-expanded="true"] { background: var(--card2); border-color: #3a404d; }
+.menu-btn span { display: block; width: 16px; height: 2px; border-radius: 2px; background: var(--text); transition: transform .2s, opacity .2s; }
+.menu-btn[aria-expanded="true"] span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+.menu-btn[aria-expanded="true"] span:nth-child(2) { opacity: 0; }
+.menu-btn[aria-expanded="true"] span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
+.menu-dot {
+  position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--warn); box-shadow: 0 0 0 2px var(--bg);
+}
+.menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 50; width: 270px; padding: 6px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(0,0,0,.45); animation: menuIn .14s ease-out;
+}
+@keyframes menuIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.menu-item {
+  width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px; text-align: left;
+  background: transparent; border: 0; border-radius: 8px; cursor: pointer;
+}
+.menu-item:hover:not(:disabled) { background: var(--card2); }
+.menu-item:disabled { opacity: .55; cursor: default; }
+.mi-icon {
+  width: 32px; height: 32px; flex: none; border-radius: 8px; display: grid; place-items: center;
+  background: linear-gradient(135deg, rgba(255,77,79,.18), rgba(255,122,69,.18)); color: var(--accent2); font-size: 15px;
+}
+.mi-text { display: flex; flex-direction: column; min-width: 0; }
+.mi-text b { font-weight: 600; font-size: 13.5px; }
+.mi-text small { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: scale(.94); } }
 

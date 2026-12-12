@@ -15,10 +15,21 @@
         <p class="sub">YouTube · TikTok · Facebook · Instagram · X และอีกกว่าพันเว็บ</p>
       </div>
     </div>
-    <div class="tools">
-      <span id="toolStatus" class="muted">กำลังตรวจตัวโหลด…</span>
-      <button id="updateBtn" class="ghost" title="อัปเดต yt-dlp ให้รองรับเว็บล่าสุด">อัปเดตตัวโหลด</button>
-      <button id="appUpdateBtn" class="ghost" title="ตรวจหาโปรแกรม BossKung Downloader เวอร์ชันใหม่">Check Update <span id="appVersion" class="ver"></span></button>
+    <div class="menu-wrap">
+      <button id="menuBtn" class="menu-btn" aria-label="เมนู" aria-haspopup="true" aria-expanded="false">
+        <span></span><span></span><span></span>
+        <i id="menuDot" class="menu-dot hidden"></i>
+      </button>
+      <div id="menu" class="menu hidden" role="menu">
+        <button id="updateBtn" class="menu-item" role="menuitem">
+          <span class="mi-icon">⟳</span>
+          <span class="mi-text"><b>อัปเดตตัวโหลด</b><small id="toolStatus">กำลังตรวจตัวโหลด…</small></span>
+        </button>
+        <button id="appUpdateBtn" class="menu-item" role="menuitem">
+          <span class="mi-icon">↑</span>
+          <span class="mi-text"><b>Check Update</b><small>BossKung Downloader <span id="appVersion"></span></small></span>
+        </button>
+      </div>
     </div>
   </header>
 

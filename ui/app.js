@@ -388,7 +388,6 @@ $('container').onchange = () => {
   saveSettings();
 };
 $('downloadBtn').onclick = startDownload;
-$('updateBtn').onclick = () => updateYtdlp(false);
 $('clearDone').onclick = () => {
   for (const [id, j] of state.jobs) {
     if (/\b(done|error|cancelled)\b/.test(j.el.className)) { j.el.remove(); state.jobs.delete(id); }
@@ -396,7 +395,18 @@ $('clearDone').onclick = () => {
   refreshEmpty();
 };
 
-$('appUpdateBtn').onclick = () => checkAppUpdate(false);
+$('appUpdateBtn').onclick = () => { closeMenu(); checkAppUpdate(false); };
+$('updateBtn').onclick = () => { closeMenu(); updateYtdlp(false); };
+
+// ---------- hamburger menu ----------
+function openMenu() { $('menu').classList.remove('hidden'); $('menuBtn').setAttribute('aria-expanded', 'true'); }
+function closeMenu() { $('menu').classList.add('hidden'); $('menuBtn').setAttribute('aria-expanded', 'false'); }
+$('menuBtn').onclick = (e) => { e.stopPropagation(); $('menu').classList.contains('hidden') ? openMenu() : closeMenu(); };
+document.addEventListener('click', (e) => { if (!$('menu').contains(e.target)) closeMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+// a dot on the menu button when a tool is missing, since the status now lives inside the menu
+new MutationObserver(() => $('menuDot').classList.toggle('hidden', !$('toolStatus').textContent.includes('⚠')))
+  .observe($('toolStatus'), { childList: true, characterData: true, subtree: true });
 
 listen('job', (e) => onJobEvent(e.payload));
 loadSettings();
