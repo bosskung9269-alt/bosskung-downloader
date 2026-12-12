@@ -88,12 +88,36 @@
         </div>
         <div class="field cut-field">
           <label class="switch"><input type="checkbox" id="cutOn"><span class="knob"></span>ตัดเฉพาะช่วง</label>
-          <div id="cutBox" class="cut-box hidden">
-            <input id="cutStart" type="text" placeholder="0:00" aria-label="เริ่ม">
-            <span class="muted">ถึง</span>
-            <input id="cutEnd" type="text" placeholder="0:00" aria-label="จบ">
-            <span id="cutInfo" class="cut-info muted"></span>
-          </div>
+        </div>
+      </div>
+
+      <div id="cutBox" class="cut-panel hidden">
+        <div id="pvWrap" class="pv-wrap">
+          <video id="pv" preload="metadata" playsinline referrerpolicy="no-referrer"></video>
+          <img id="pvPoster" alt="">
+          <div id="pvMsg" class="pv-msg hidden"></div>
+        </div>
+        <div class="pv-bar">
+          <button id="pvPlay" class="ghost small" title="เล่นเฉพาะช่วงที่เลือก (Space)">▶ เล่นช่วงที่เลือก</button>
+          <button id="pvMute" class="ghost small" title="เปิด/ปิดเสียง">🔊</button>
+          <span id="pvTime" class="pv-time muted"></span>
+        </div>
+        <div id="tl" class="tl" tabindex="-1">
+          <div id="tlStrip" class="tl-strip"></div>
+          <div id="tlShadeL" class="tl-shade"></div>
+          <div id="tlShadeR" class="tl-shade"></div>
+          <div id="tlSel" class="tl-sel"></div>
+          <div id="tlHead" class="tl-head"></div>
+          <div id="tlStart" class="tl-handle start" tabindex="0" role="slider" aria-label="จุดเริ่ม"><i></i></div>
+          <div id="tlEnd" class="tl-handle end" tabindex="0" role="slider" aria-label="จุดจบ"><i></i></div>
+        </div>
+        <div class="cut-box">
+          <span class="muted">เริ่ม</span>
+          <input id="cutStart" type="text" placeholder="0:00" aria-label="เริ่ม">
+          <span class="muted">จบ</span>
+          <input id="cutEnd" type="text" placeholder="0:00" aria-label="จบ">
+          <span id="cutInfo" class="cut-info muted"></span>
+          <span class="cut-tip muted">ลากหัวจับสีส้ม หรือเลือกหัวจับแล้วกด ← → (ทีละ 1 วินาที, Shift = 0.1)</span>
         </div>
       </div>
 

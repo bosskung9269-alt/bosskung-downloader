@@ -36,6 +36,9 @@ pub struct VideoInfo {
     pub key: String,
     /// YYYYMMDD
     pub upload_date: Option<String>,
+    /// for the cut-range timeline
+    pub preview: Option<Preview>,
+    pub storyboard: Option<Storyboard>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -77,6 +80,84 @@ pub fn playlist_of_watch_url(url: &str) -> Option<String> {
     let list = q.split('&').find_map(|kv| kv.strip_prefix("list="))?;
     let list = list.split('#').next().unwrap_or(list);
     (!list.is_empty() && !list.starts_with("RD") && !list.starts_with("UL")).then(|| list.to_string())
+}
+
+/// A small stream the page can play for the cut-range preview.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub url: String,
+    /// false = sound only (no picture)
+    pub video: bool,
+}
+
+/// Picks the smallest plain-HTTP stream that has both picture and sound (360p-ish),
+/// or failing that an audio-only stream. HLS/DASH manifests cannot play in a <video> tag.
+pub fn preview(info: &Value) -> Option<Preview> {
+    let empty = vec![];
+    let formats = info.get("formats").and_then(Value::as_array).unwrap_or(&empty);
+    let plain = |x: &&Value| {
+        let proto = s(x, "protocol").unwrap_or("https");
+        (proto == "https" || proto == "http") && s(x, "url").is_some()
+    };
+    let has = |x: &Value, k: &str| s(x, k).map_or(false, |c| c != "none");
+    let height = |x: &Value| x.get("height").and_then(Value::as_u64).unwrap_or(0);
+    let both = formats
+        .iter()
+        .filter(plain)
+        .filter(|x| has(x, "vcodec") && has(x, "acodec") && matches!(s(x, "ext"), Some("mp4") | Some("webm")))
+        .min_by_key(|x| {
+            let h = height(x);
+            // prefer 240-480p; anything else after
+            (if (240..=480).contains(&h) { 0 } else { 1 }, h)
+        });
+    if let Some(x) = both {
+        return Some(Preview { url: s(x, "url")?.to_string(), video: true });
+    }
+    let audio = formats
+        .iter()
+        .filter(plain)
+        .filter(|x| !has(x, "vcodec") && has(x, "acodec") && matches!(s(x, "ext"), Some("m4a") | Some("mp4") | Some("webm")))
+        .min_by(|a, b| f(a, "abr").unwrap_or(1e9).partial_cmp(&f(b, "abr").unwrap_or(1e9)).unwrap());
+    audio.and_then(|x| Some(Preview { url: s(x, "url")?.to_string(), video: false }))
+}
+
+/// YouTube's thumbnail sheets ("storyboard"): each image holds rows x columns frames,
+/// one frame every 1/fps seconds.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Storyboard {
+    pub images: Vec<String>,
+    pub width: u32,
+    pub height: u32,
+    pub rows: u32,
+    pub columns: u32,
+    pub fps: f64,
+}
+
+pub fn storyboard(info: &Value) -> Option<Storyboard> {
+    let empty = vec![];
+    let formats = info.get("formats").and_then(Value::as_array).unwrap_or(&empty);
+    let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_u64).map(|v| v as u32);
+    formats
+        .iter()
+        .filter(|x| s(x, "format_note") == Some("storyboard") || s(x, "format_id").map_or(false, |id| id.starts_with("sb")))
+        .filter_map(|x| {
+            let images: Vec<String> = x
+                .get("fragments")?
+                .as_array()?
+                .iter()
+                .filter_map(|fr| s(fr, "url").map(str::to_string))
+                .collect();
+            let sb = Storyboard {
+                images,
+                width: n(x, "width")?,
+                height: n(x, "height")?,
+                rows: n(x, "rows")?,
+                columns: n(x, "columns")?,
+                fps: f(x, "fps").filter(|v| *v > 0.0)?,
+            };
+            (!sb.images.is_empty() && sb.rows > 0 && sb.columns > 0).then_some(sb)
+        })
+        .max_by_key(|sb| sb.width) // the sharpest sheet
 }
 
 pub fn clip_key(extractor: &str, id: &str) -> String {
@@ -288,6 +369,8 @@ pub fn parse_info(root: &Value) -> VideoInfo {
         qualities: qualities(info),
         key: clip_key(s(info, "extractor_key").unwrap_or(""), s(info, "id").unwrap_or("")),
         upload_date: s(info, "upload_date").map(str::to_string),
+        preview: preview(info),
+        storyboard: storyboard(info),
     }
 }
 
@@ -385,6 +468,31 @@ mod tests {
         let q = qualities(&v);
         assert_eq!(q[0].label, "720p");
         assert_eq!(q[0].selector, "hd+bestaudio[ext=m4a]/hd+bestaudio/hd");
+    }
+
+    #[test]
+    fn picks_preview_and_storyboard() {
+        let v = json!({"formats": [
+            {"format_id": "sb2", "format_note": "storyboard", "width": 48, "height": 27, "rows": 10, "columns": 10, "fps": 0.5,
+             "fragments": [{"url": "https://i.ytimg.com/sb2.jpg", "duration": 200.0}]},
+            {"format_id": "sb0", "format_note": "storyboard", "width": 160, "height": 90, "rows": 5, "columns": 5, "fps": 0.5,
+             "fragments": [{"url": "https://i.ytimg.com/a.jpg"}, {"url": "https://i.ytimg.com/b.jpg"}]},
+            {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 129.0, "protocol": "https", "url": "https://a/140"},
+            {"format_id": "139", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 48.0, "protocol": "https", "url": "https://a/139"},
+            {"format_id": "hls", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "protocol": "m3u8_native", "url": "https://a/m3u8"},
+            {"format_id": "18", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "protocol": "https", "url": "https://a/18"},
+            {"format_id": "22", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 720, "protocol": "https", "url": "https://a/22"}
+        ]});
+        assert_eq!(preview(&v), Some(Preview { url: "https://a/18".into(), video: true }));
+        let sb = storyboard(&v).unwrap();
+        assert_eq!((sb.width, sb.rows, sb.images.len()), (160, 5, 2));
+        // no stream with picture+sound -> the smallest audio stream
+        let a = json!({"formats": [
+            {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 129.0, "protocol": "https", "url": "https://a/140"},
+            {"format_id": "139", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 48.0, "protocol": "https", "url": "https://a/139"}
+        ]});
+        assert_eq!(preview(&a), Some(Preview { url: "https://a/139".into(), video: false }));
+        assert_eq!(storyboard(&a), None);
     }
 
     #[test]

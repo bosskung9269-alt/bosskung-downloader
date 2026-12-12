@@ -113,6 +113,7 @@ function renderInfo(info) {
   $('cutStart').value = '0:00';
   $('cutEnd').value = info.duration ? fmtTime(info.duration) : '';
   $('cutOn').disabled = !info.duration;
+  tlSetup(info);
   checkCut();
   const seen = state.seen;
   $('seenNote').classList.toggle('hidden', !seen);
@@ -146,8 +147,9 @@ function checkCut() {
   const out = $('cutInfo');
   try {
     const r = cutRange();
-    out.textContent = r ? 'ได้ ' + fmtTime(r[1] - r[0]) : '';
+    out.textContent = r ? 'ได้ ' + fmtCut(r[1] - r[0]) : '';
     out.classList.remove('err');
+    if (r) { tl.start = r[0]; tl.end = r[1]; tlDraw(); }
     return true;
   } catch (e) {
     out.textContent = e;
@@ -155,6 +157,197 @@ function checkCut() {
     return false;
   }
 }
+
+// 80.4 -> "1:20.4", 80 -> "1:20" (cut times keep tenths of a second)
+function fmtCut(t) {
+  let w = Math.floor(t + 1e-6), d = Math.round((t - w) * 10);
+  if (d === 10) { w += 1; d = 0; }
+  return fmtTime(w) + (d ? '.' + d : '');
+}
+
+// ---------- cut-range timeline with preview ----------
+// The preview plays a small stream straight from the site (no download); the storyboard
+// (YouTube's thumbnail sheets) fills the strip. Both are optional: the handles always work.
+const pv = $('pv');
+const tl = { start: 0, end: 0, dur: 0, loaded: false, stopAt: null, raf: 0 };
+const MIN_CUT = 0.5;
+const SNIPPET = 1.5;
+
+function tlSetup(info) {
+  pv.pause();
+  pv.removeAttribute('src');
+  pv.load();
+  tl.dur = info.duration || 0;
+  tl.start = 0;
+  tl.end = tl.dur;
+  tl.loaded = false;
+  tl.stopAt = null;
+  $('pvPoster').src = info.thumbnail || '';
+  $('pvPoster').classList.toggle('hidden', !info.thumbnail);
+  pvMessage('');
+  buildStrip(info);
+  tlMode();
+  tlDraw();
+}
+
+// load the stream only once the cut panel is opened
+function tlLoad() {
+  if (tl.loaded || !state.info) return;
+  tl.loaded = true;
+  const p = state.info.preview;
+  if (!p) { pvMessage('เว็บนี้ไม่มีภาพตัวอย่างให้ — ยังเลือกช่วงจาก Timeline ได้ตามปกติ'); return; }
+  pvMessage('กำลังโหลดภาพตัวอย่าง…');
+  pv.src = p.url;
+}
+function pvMessage(t) {
+  $('pvMsg').textContent = t;
+  $('pvMsg').classList.toggle('hidden', !t);
+}
+pv.addEventListener('loadeddata', () => {
+  pvMessage('');
+  if (state.info && state.info.preview && state.info.preview.video) $('pvPoster').classList.add('hidden');
+  pv.currentTime = tl.start;
+});
+pv.addEventListener('error', () => {
+  if (!pv.getAttribute('src')) return;
+  pvMessage('เปิดภาพตัวอย่างจากเว็บนี้ไม่ได้ — ยังเลือกช่วงจาก Timeline ได้ตามปกติ');
+});
+pv.addEventListener('play', () => { $('pvPlay').textContent = '❚❚ หยุด'; tlTick(); });
+pv.addEventListener('pause', () => { $('pvPlay').textContent = '▶ เล่นช่วงที่เลือก'; tl.stopAt = null; tlDraw(); });
+pv.addEventListener('seeked', tlDraw);
+
+// audio downloads (or a sound-only preview) need no picture: the panel shrinks to the timeline
+function tlMode() {
+  const p = state.info && state.info.preview;
+  const audio = (state.choice && state.choice.audioOnly) || (p && !p.video);
+  $('pvWrap').classList.toggle('audio', !!audio);
+}
+
+function buildStrip(info) {
+  const strip = $('tlStrip');
+  strip.replaceChildren();
+  const sb = info.storyboard;
+  strip.classList.toggle('plain', !sb);
+  if (!sb || !tl.dur) return;
+  const N = 14;
+  const per = sb.rows * sb.columns;
+  for (let i = 0; i < N; i++) {
+    const t = ((i + 0.5) / N) * tl.dur;
+    const frame = Math.floor(t * sb.fps);
+    const img = Math.min(Math.floor(frame / per), sb.images.length - 1);
+    const k = img === Math.floor(frame / per) ? frame % per : per - 1;
+    const col = k % sb.columns, row = Math.floor(k / sb.columns);
+    const tile = document.createElement('div');
+    tile.style.backgroundImage = `url("${sb.images[img]}")`;
+    tile.style.backgroundSize = `${sb.columns * 100}% ${sb.rows * 100}%`;
+    tile.style.backgroundPosition = `${sb.columns > 1 ? (col / (sb.columns - 1)) * 100 : 0}% ${sb.rows > 1 ? (row / (sb.rows - 1)) * 100 : 0}%`;
+    strip.appendChild(tile);
+  }
+}
+
+function tlDraw() {
+  const d = tl.dur || 1;
+  const p = (t) => Math.max(0, Math.min(100, (t / d) * 100)) + '%';
+  $('tlStart').style.left = p(tl.start);
+  $('tlEnd').style.left = p(tl.end);
+  $('tlSel').style.left = p(tl.start);
+  $('tlSel').style.width = `calc(${p(tl.end)} - ${p(tl.start)})`;
+  $('tlShadeL').style.width = p(tl.start);
+  $('tlShadeR').style.left = p(tl.end);
+  const cur = pv.getAttribute('src') ? pv.currentTime : tl.start;
+  $('tlHead').style.left = p(cur);
+  $('pvTime').textContent = `${fmtCut(cur)} / ${fmtTime(tl.dur)}`;
+}
+
+// while playing: move the playhead and stop at the end of the range
+function tlTick() {
+  cancelAnimationFrame(tl.raf);
+  const step = () => {
+    const stop = tl.stopAt === 'range' ? tl.end : tl.stopAt; // 'range' follows the end handle
+    if (stop != null && pv.currentTime >= stop) pv.pause();
+    tlDraw();
+    if (!pv.paused) tl.raf = requestAnimationFrame(step);
+  };
+  tl.raf = requestAnimationFrame(step);
+}
+
+function playRange(from, to) {
+  if (!pv.getAttribute('src') || pv.error) return;
+  pv.currentTime = Math.max(0, from);
+  tl.stopAt = to;
+  pv.play().catch(() => {});
+}
+
+// moves one handle; keeps the two at least MIN_CUT apart, writes the time into its box
+function setHandle(which, t) {
+  t = Math.round(t * 10) / 10;
+  if (which === 'start') tl.start = Math.max(0, Math.min(t, tl.end - MIN_CUT));
+  else tl.end = Math.min(tl.dur, Math.max(t, tl.start + MIN_CUT));
+  $('cutStart').value = fmtCut(tl.start);
+  $('cutEnd').value = fmtCut(tl.end);
+  checkCut();
+  if (pv.getAttribute('src') && !pv.error) {
+    pv.pause();
+    pv.currentTime = which === 'start' ? tl.start : tl.end;
+  }
+  tlDraw();
+}
+// after a handle stops moving: let the user hear the cut point
+function snippet(which) {
+  if (which === 'start') playRange(tl.start, tl.start + SNIPPET);
+  else playRange(tl.end - SNIPPET, tl.end);
+}
+
+function timeAt(clientX) {
+  const r = $('tl').getBoundingClientRect();
+  return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * tl.dur;
+}
+for (const [id, which] of [['tlStart', 'start'], ['tlEnd', 'end']]) {
+  const h = $(id);
+  h.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    h.focus();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('drag');
+    const move = (ev) => setHandle(which, timeAt(ev.clientX));
+    const up = () => {
+      h.classList.remove('drag');
+      h.removeEventListener('pointermove', move);
+      h.removeEventListener('pointerup', up);
+      snippet(which);
+    };
+    h.addEventListener('pointermove', move);
+    h.addEventListener('pointerup', up);
+  });
+  let keyTimer = 0;
+  h.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.1 : 1;
+    const cur = which === 'start' ? tl.start : tl.end;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') setHandle(which, cur - step);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') setHandle(which, cur + step);
+    else return;
+    e.preventDefault();
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => snippet(which), 350);
+  });
+}
+// clicking the strip moves only the preview, not the range
+$('tl').addEventListener('pointerdown', (e) => {
+  if (!pv.getAttribute('src') || pv.error) return;
+  pv.pause();
+  pv.currentTime = timeAt(e.clientX);
+  tlDraw();
+});
+$('pvPlay').onclick = () => {
+  if (!pv.paused) { pv.pause(); return; }
+  if (!pv.getAttribute('src')) { tlLoad(); return; }
+  playRange(tl.start, 'range');
+};
+$('pvMute').onclick = () => {
+  pv.muted = !pv.muted;
+  $('pvMute').textContent = pv.muted ? '🔇' : '🔊';
+};
 
 // ---------- playlist ----------
 const LIST_LIMIT_NOTE = 500;
@@ -252,6 +445,7 @@ function select(btn) {
   btn.classList.add('sel');
   state.choice = btn._choice;
   fillFormats(state.choice.audioOnly);
+  tlMode();
 }
 
 // The "ไฟล์" dropdown lists video containers, or audio formats when "เสียงอย่างเดียว" is picked.
@@ -324,6 +518,7 @@ async function startDownload() {
   try {
     const id = await invoke('start_download', { req });
     addJob(id, { ...info, title: name || info.title }, what, c.audioOnly ? fmt : '');
+    pv.pause();
     $('url').value = '';
     $('infoCard').classList.add('hidden');
     $('url').focus();
@@ -679,7 +874,12 @@ $('fileName').addEventListener('input', () => {
   $('nameReset').classList.toggle('hidden', !state.info || $('fileName').value === state.info.title);
 });
 $('nameReset').onclick = () => { if (state.info) $('fileName').value = state.info.title; $('nameReset').classList.add('hidden'); };
-$('cutOn').onchange = () => { $('cutBox').classList.toggle('hidden', !$('cutOn').checked); checkCut(); if ($('cutOn').checked) $('cutStart').select(); };
+$('cutOn').onchange = () => {
+  const on = $('cutOn').checked;
+  $('cutBox').classList.toggle('hidden', !on);
+  checkCut();
+  if (on) { tlLoad(); tlDraw(); } else pv.pause();
+};
 $('cutStart').addEventListener('input', checkCut);
 $('cutEnd').addEventListener('input', checkCut);
 $('seenOpen').onclick = () => state.seen && invoke('open_in_explorer', { path: state.seen.file });
