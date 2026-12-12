@@ -292,6 +292,8 @@ pub fn uninstall(dir: &Path, remove_settings: bool) -> Result<(), String> {
     }
     let _ = hkcu().delete_subkey_all(UNINSTALL_KEY);
     let _ = hkcu().delete_subkey_all(r"Software\BossKung\BossKung Downloader");
+    // notification name/icon the app registers on start
+    let _ = hkcu().delete_subkey_all(r"Software\Classes\AppUserModelId\com.bosskung.downloader");
 
     if remove_settings {
         if let Some(d) = dirs::config_dir() {

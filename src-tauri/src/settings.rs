@@ -1,4 +1,4 @@
-// Remembers the save folder and container in %APPDATA%\BossKung Downloader\settings.json.
+// Remembers the save folder, file types, file-name pattern, parallel downloads and notifications in %APPDATA%\BossKung Downloader\settings.json.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -10,6 +10,12 @@ pub struct Settings {
     pub container: String,
     /// audio only: "mp3" | "m4a" | "wav"
     pub audio_format: String,
+    /// how many downloads run at the same time (1-4)
+    pub concurrency: u8,
+    /// file name pattern: "title_quality" | "title" | "uploader_title" | "date_title"
+    pub name_template: String,
+    /// Windows notification when a download finishes while the window is in the background
+    pub notify: bool,
 }
 
 impl Default for Settings {
@@ -19,6 +25,9 @@ impl Default for Settings {
             save_dir: PathBuf::from(home).join("Downloads").join("BossKung Downloader").to_string_lossy().into_owned(),
             container: "mp4".into(),
             audio_format: "mp3".into(),
+            concurrency: 2,
+            name_template: "title_quality".into(),
+            notify: true,
         }
     }
 }

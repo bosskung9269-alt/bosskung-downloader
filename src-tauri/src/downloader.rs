@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -94,6 +94,59 @@ pub fn fetch_info(tools: &Tools, url: &str) -> Result<VideoInfo, String> {
     Ok(parse_info(&v))
 }
 
+/// What a pasted link turned out to be.
+#[derive(Serialize, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Fetched {
+    Video {
+        info: VideoInfo,
+        /// an earlier download of this clip whose file is still there
+        seen: Option<crate::history::Entry>,
+        /// the playlist page when the link was `watch?v=…&list=PL…`
+        playlist_url: Option<String>,
+    },
+    Playlist {
+        list: crate::formats::PlaylistInfo,
+    },
+}
+
+pub fn fetch(tools: &Tools, url: &str) -> Result<Fetched, String> {
+    let url = url.trim();
+    if crate::formats::is_playlist_url(url) {
+        return fetch_playlist(tools, url).map(|list| Fetched::Playlist { list });
+    }
+    let info = fetch_info(tools, url)?;
+    let seen = crate::history::find(&info.key, &info.url);
+    let playlist_url = crate::formats::playlist_of_watch_url(url).map(|id| format!("https://www.youtube.com/playlist?list={id}"));
+    Ok(Fetched::Video { info, seen, playlist_url })
+}
+
+/// Lists a playlist or channel quickly (titles only, no formats), up to MAX_PLAYLIST clips.
+pub fn fetch_playlist(tools: &Tools, url: &str) -> Result<crate::formats::PlaylistInfo, String> {
+    let mut url = url.trim().trim_end_matches('/').to_string();
+    // a bare channel page lists its tabs; its videos are under /videos
+    let lower = url.to_ascii_lowercase();
+    if (lower.contains("youtube.com/@") || lower.contains("/channel/") || lower.contains("youtube.com/c/"))
+        && !["/videos", "/shorts", "/streams", "/playlists", "/featured"].iter().any(|t| lower.ends_with(t))
+    {
+        url.push_str("/videos");
+    }
+    let end = crate::formats::MAX_PLAYLIST.to_string();
+    let out = ytdlp(tools)
+        .args(["-J", "--flat-playlist", "--yes-playlist", "--no-warnings", "--playlist-end", &end, "--", &url])
+        .output()
+        .map_err(|e| format!("เปิดตัวโหลด (yt-dlp) ไม่ได้: {e}"))?;
+    if !out.status.success() {
+        return Err(friendly_error(&last_error(&String::from_utf8_lossy(&out.stderr))));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("อ่านข้อมูล Playlist ไม่ได้: {e}"))?;
+    let list = crate::formats::parse_playlist(&v);
+    if list.entries.is_empty() {
+        return Err("Playlist นี้ไม่มีคลิปที่โหลดได้".into());
+    }
+    Ok(list)
+}
+
 /// Runs `yt-dlp -U`; returns its last line.
 pub fn update(tools: &Tools) -> Result<String, String> {
     let out = ytdlp(tools).arg("-U").output().map_err(|e| format!("เปิดตัวโหลดไม่ได้: {e}"))?;
@@ -111,7 +164,18 @@ pub fn version(tools: &Tools) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// What the history keeps about a job (filled in by the page, which already has the clip info).
+#[derive(Clone, Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct Meta {
+    pub key: String,
+    pub title: String,
+    pub platform: String,
+    pub thumbnail: Option<String>,
+    pub what: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
 pub struct Request {
     pub url: String,
     /// yt-dlp -f value; ignored when audio_only
@@ -122,6 +186,85 @@ pub struct Request {
     /// video: "mp4" or "mkv"; audio_only: "mp3", "m4a" or "wav"
     pub container: String,
     pub dir: String,
+    /// file name typed by the user (without extension); empty = the clip's title
+    #[serde(default)]
+    pub name: String,
+    /// download only [start, end] seconds
+    #[serde(default)]
+    pub section: Option<[f64; 2]>,
+    /// "title_quality" (default) | "title" | "uploader_title" | "date_title"
+    #[serde(default)]
+    pub template: String,
+    #[serde(default)]
+    pub meta: Meta,
+}
+
+/// "1:20", "01:02:05", "75", "1:20.5" -> seconds
+pub fn parse_time(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut total = 0.0;
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    for (i, p) in parts.iter().enumerate() {
+        let v: f64 = p.trim().parse().ok().filter(|v: &f64| *v >= 0.0 && v.is_finite())?;
+        if i > 0 && v >= 60.0 {
+            return None; // minutes/seconds after the first part must be under 60
+        }
+        total = total * 60.0 + v;
+    }
+    Some(total)
+}
+
+/// 80 -> "1m20s", 3725 -> "1h02m05s", 9 -> "0m09s" (used in file names)
+pub fn span_label(secs: f64) -> String {
+    let t = secs.round().max(0.0) as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h}h{m:02}m{s:02}s")
+    } else {
+        format!("{m}m{s:02}s")
+    }
+}
+
+/// A name typed by the user, made safe for Windows and for yt-dlp's output template.
+pub fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cleaned = cleaned.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    while cleaned.len() > 150 {
+        cleaned.pop();
+    }
+    cleaned.replace('%', "%%")
+}
+
+/// The `-o` template: "<pattern>[ (cut)].%(ext)s".
+pub fn output_template(req: &Request) -> String {
+    let base = match safe_name(&req.name) {
+        n if n.is_empty() => "%(title).150B".to_string(),
+        n => n,
+    };
+    let label = req.label.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    let tag = if label.is_empty() { "%(height)sp".to_string() } else { label };
+    let mut out = match req.template.as_str() {
+        "title" => base,
+        "uploader_title" => format!("%(uploader,channel|ไม่ทราบช่อง)s - {base}"),
+        "date_title" => format!("%(upload_date>%Y-%m-%d|ไม่ทราบวันที่)s - {base}"),
+        _ if req.audio_only => base,
+        _ => format!("{base} [{tag}]"),
+    };
+    if let Some([a, b]) = req.section {
+        out.push_str(&format!(" ({}-{})", span_label(a), span_label(b)));
+    }
+    out.push_str(".%(ext)s");
+    out
 }
 
 pub fn build_args(req: &Request, ffmpeg_dir: Option<&Path>) -> Vec<String> {
@@ -141,6 +284,13 @@ pub fn build_args(req: &Request, ffmpeg_dir: Option<&Path>) -> Vec<String> {
     }
     a.push("-P".into());
     a.push(req.dir.clone());
+    if let Some([start, end]) = req.section {
+        // cut exactly at the chosen times (re-encodes a little around the cuts)
+        a.push("--download-sections".into());
+        a.push(format!("*{start}-{end}"));
+        a.push("--force-keyframes-at-cuts".into());
+    }
+    let out = output_template(req);
     if req.audio_only {
         let fmt = match req.container.as_str() {
             "m4a" => "m4a",
@@ -149,16 +299,14 @@ pub fn build_args(req: &Request, ffmpeg_dir: Option<&Path>) -> Vec<String> {
         };
         // m4a: YouTube's AAC stream is kept as is when it exists (no re-encode)
         let source = if fmt == "m4a" { "bestaudio[ext=m4a]/bestaudio/best" } else { "bestaudio/best" };
-        a.extend(["-f", source, "-x", "--audio-format", fmt, "--audio-quality", "0", "-o", "%(title).150B.%(ext)s"].map(String::from));
+        a.extend(["-f", source, "-x", "--audio-format", fmt, "--audio-quality", "0"].map(String::from));
     } else {
         let container = if req.container == "mkv" { "mkv" } else { "mp4" };
-        let label = req.label.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
-        let tag = if label.is_empty() { "%(height)sp".to_string() } else { label };
         a.extend(["-f".to_string(), req.selector.clone()]);
         a.extend(["--merge-output-format", container, "--remux-video", container].map(String::from));
-        a.push("-o".into());
-        a.push(format!("%(title).150B [{tag}].%(ext)s"));
     }
+    a.push("-o".into());
+    a.push(out);
     a.push("--".into());
     a.push(req.url.trim().to_string());
     a
@@ -192,30 +340,111 @@ pub struct Manager {
     /// running job id -> process id
     running: Arc<Mutex<HashMap<u64, u32>>>,
     app: AppHandle,
+    gate: Arc<Gate>,
 }
 
 fn emit(app: &AppHandle, ev: JobEvent) {
     let _ = app.emit("job", ev);
 }
 
+/// A Windows notification for a finished or failed job, only while the window is in the background.
+fn notify_done(app: &AppHandle, req: &Request, ev: &JobEvent) {
+    use tauri::Manager as _;
+    use tauri_plugin_notification::NotificationExt;
+    let (head, body) = match ev.state.as_str() {
+        "done" => ("โหลดเสร็จแล้ว", if req.meta.title.is_empty() { ev.file.clone().unwrap_or_default() } else { req.meta.title.clone() }),
+        "error" => ("โหลดไม่สำเร็จ", format!("{} — {}", req.meta.title, ev.message.clone().unwrap_or_default())),
+        _ => return,
+    };
+    if !crate::settings::load().notify {
+        return;
+    }
+    let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+    if focused {
+        return;
+    }
+    let _ = app.notification().builder().title(head).body(body).show();
+}
+
+/// Lets at most `limit` downloads run at once; the limit can change while jobs run.
+pub struct Gate {
+    limit: AtomicUsize,
+    running: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl Gate {
+    pub fn new(limit: usize) -> Self {
+        Gate { limit: AtomicUsize::new(limit.clamp(1, MAX_PARALLEL)), running: Mutex::new(0), cv: Condvar::new() }
+    }
+    pub fn set_limit(&self, n: usize) {
+        self.limit.store(n.clamp(1, MAX_PARALLEL), Ordering::SeqCst);
+        self.cv.notify_all();
+    }
+    /// Blocks until a slot is free and takes it.
+    pub fn enter(&self) {
+        let mut r = self.running.lock().unwrap();
+        while *r >= self.limit.load(Ordering::SeqCst) {
+            r = self.cv.wait(r).unwrap();
+        }
+        *r += 1;
+    }
+    pub fn leave(&self) {
+        *self.running.lock().unwrap() -= 1;
+        self.cv.notify_all();
+    }
+}
+
+pub const MAX_PARALLEL: usize = 4;
+
 impl Manager {
-    /// 	ools is shared with the app so programs repaired from the menu are used by the next job.
-    pub fn new(app: AppHandle, tools: Arc<std::sync::RwLock<Tools>>) -> Self {
+    /// `tools` is shared with the app so programs repaired from the menu are used by the next job.
+    /// MAX_PARALLEL worker threads take jobs from one queue; the gate decides how many run at once.
+    pub fn new(app: AppHandle, tools: Arc<std::sync::RwLock<Tools>>, parallel: usize) -> Self {
         let (tx, rx) = channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
         let cancelled = Arc::new(Mutex::new(HashSet::new()));
         let running = Arc::new(Mutex::new(HashMap::new()));
-        let (c2, r2, app2) = (cancelled.clone(), running.clone(), app.clone());
-        std::thread::spawn(move || {
-            for job in rx {
-                if c2.lock().unwrap().contains(&job.id) {
-                    continue;
+        let gate = Arc::new(Gate::new(parallel));
+        for _ in 0..MAX_PARALLEL {
+            let (rx, tools, gate) = (rx.clone(), tools.clone(), gate.clone());
+            let (c2, r2, app2) = (cancelled.clone(), running.clone(), app.clone());
+            std::thread::spawn(move || loop {
+                gate.enter();
+                let job = rx.lock().unwrap().recv();
+                let Ok(job) = job else {
+                    gate.leave();
+                    return; // the app is closing
+                };
+                if !c2.lock().unwrap().contains(&job.id) {
+                    let current = tools.read().unwrap().clone();
+                    let ev = run_job(&app2, &current, &job, &c2, &r2);
+                    if ev.state == "done" {
+                        if let Some(file) = &ev.file {
+                            let m = &job.req.meta;
+                            let _ = crate::history::add(crate::history::Entry {
+                                key: m.key.clone(),
+                                url: job.req.url.trim().to_string(),
+                                title: if m.title.is_empty() { file.clone() } else { m.title.clone() },
+                                platform: m.platform.clone(),
+                                thumbnail: m.thumbnail.clone(),
+                                file: file.clone(),
+                                what: m.what.clone(),
+                                date: crate::history::now(),
+                            });
+                        }
+                    }
+                    notify_done(&app2, &job.req, &ev);
+                    emit(&app2, ev);
                 }
-                let current = tools.read().unwrap().clone();
-                let ev = run_job(&app2, &current, &job, &c2, &r2);
-                emit(&app2, ev);
-            }
-        });
-        Manager { tx: Mutex::new(tx), next: AtomicU64::new(1), cancelled, running, app }
+                gate.leave();
+            });
+        }
+        Manager { tx: Mutex::new(tx), next: AtomicU64::new(1), cancelled, running, app, gate }
+    }
+
+    pub fn set_parallel(&self, n: usize) {
+        self.gate.set_limit(n);
     }
 
     pub fn start(&self, req: Request) -> u64 {
@@ -384,7 +613,69 @@ mod tests {
             audio_only: audio,
             container: "mp4".into(),
             dir: "D:\\Videos".into(),
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn gate_limits_parallel_jobs() {
+        use std::sync::atomic::AtomicUsize;
+        let gate = Arc::new(Gate::new(2));
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let handles: Vec<_> = (0..5)
+            .map(|_| {
+                let (g, now, peak) = (gate.clone(), now.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    g.enter();
+                    let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(n, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(60));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                    g.leave();
+                })
+            })
+            .collect();
+        handles.into_iter().for_each(|h| h.join().unwrap());
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+        gate.set_limit(9);
+        assert_eq!(gate.limit.load(Ordering::SeqCst), MAX_PARALLEL);
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(parse_time("1:20"), Some(80.0));
+        assert_eq!(parse_time("01:02:05"), Some(3725.0));
+        assert_eq!(parse_time("75"), Some(75.0));
+        assert_eq!(parse_time("0:09.5"), Some(9.5));
+        assert_eq!(parse_time("1:75"), None);
+        assert_eq!(parse_time("a:b"), None);
+        assert_eq!(parse_time(""), None);
+        assert_eq!(span_label(80.0), "1m20s");
+        assert_eq!(span_label(3725.0), "1h02m05s");
+    }
+
+    #[test]
+    fn cut_args_and_names() {
+        let mut r = req(false);
+        r.section = Some([80.0, 125.0]);
+        let a = build_args(&r, None);
+        assert_eq!(after(&a, "--download-sections"), "*80-125");
+        assert!(a.contains(&"--force-keyframes-at-cuts".to_string()));
+        assert_eq!(after(&a, "-o"), "%(title).150B [1080p60] (1m20s-2m05s).%(ext)s");
+
+        r.section = None;
+        r.name = "เพลง: ดี/มาก? 100%".into();
+        assert_eq!(after(&build_args(&r, None), "-o"), "เพลง ดี มาก 100%% [1080p60].%(ext)s");
+        for (t, want) in [
+            ("title", "เพลง ดี มาก 100%%.%(ext)s"),
+            ("uploader_title", "%(uploader,channel|ไม่ทราบช่อง)s - เพลง ดี มาก 100%%.%(ext)s"),
+            ("date_title", "%(upload_date>%Y-%m-%d|ไม่ทราบวันที่)s - เพลง ดี มาก 100%%.%(ext)s"),
+        ] {
+            r.template = t.into();
+            assert_eq!(after(&build_args(&r, None), "-o"), want);
+        }
+        assert_eq!(safe_name(" ...  "), "");
+        assert!(safe_name(&"ก".repeat(200)).len() <= 150);
     }
 
     fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
@@ -455,6 +746,12 @@ mod tests {
             audio_only: audio,
             container: "mp4".into(),
             dir: dir.to_string_lossy().into_owned(),
+            // BK_CUT=10-20 downloads only that range
+            section: std::env::var("BK_CUT").ok().and_then(|c| {
+                let (a, b) = c.split_once('-')?;
+                Some([parse_time(a)?, parse_time(b)?])
+            }),
+            ..Default::default()
         };
         let out = ytdlp(&tools).args(build_args(&req, tools.ffmpeg_dir.as_deref())).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -469,9 +766,24 @@ mod tests {
         }
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         println!("progress lines: {progress}\nFILE: {}", file.clone().unwrap_or_default());
-        assert!(progress > 0);
+        // a cut range goes through ffmpeg, which may not report progress lines
+        assert!(progress > 0 || req.section.is_some());
         let file = file.expect("no BKFILE line");
         assert!(Path::new(&file).is_file(), "printed path is not a file: {file}");
+    }
+
+    /// BK_LIST=<playlist link> cargo test live_playlist -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_playlist() {
+        let url = std::env::var("BK_LIST").expect("set BK_LIST");
+        let p = fetch_playlist(&find_tools(None), &url).unwrap_or_else(|e| panic!("{e}"));
+        println!("{} ({}) - {} clips", p.title, p.platform, p.entries.len());
+        for e in p.entries.iter().take(5) {
+            println!("  {:?}s {} {}", e.duration, e.key, e.title);
+        }
+        assert!(!p.entries.is_empty());
+        assert!(p.entries.iter().all(|e| e.url.starts_with("https://")));
     }
 
     #[test]

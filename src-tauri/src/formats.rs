@@ -32,6 +32,106 @@ pub struct VideoInfo {
     pub uploader: Option<String>,
     pub url: String,
     pub qualities: Vec<Quality>,
+    /// "youtube:abc123" - the same clip gets the same key, used to spot repeat downloads
+    pub key: String,
+    /// YYYYMMDD
+    pub upload_date: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct PlaylistEntry {
+    pub url: String,
+    pub title: String,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+    pub key: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct PlaylistInfo {
+    pub title: String,
+    pub uploader: Option<String>,
+    pub platform: String,
+    pub url: String,
+    pub entries: Vec<PlaylistEntry>,
+}
+
+pub const MAX_PLAYLIST: usize = 500;
+
+/// A playlist page or a channel page (not a single clip that happens to carry &list=).
+pub fn is_playlist_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    let u = u.split('#').next().unwrap_or("");
+    if u.contains("youtube.com/playlist") {
+        return true;
+    }
+    if u.contains("youtube.com/@") || u.contains("youtube.com/channel/") || u.contains("youtube.com/c/") {
+        return !u.contains("/watch") && !u.contains("/shorts/");
+    }
+    false
+}
+
+/// The list id of a watch?v=…&list=… link when it is a real playlist (not a Mix "RD…" radio).
+pub fn playlist_of_watch_url(url: &str) -> Option<String> {
+    let q = url.split_once('?')?.1;
+    let list = q.split('&').find_map(|kv| kv.strip_prefix("list="))?;
+    let list = list.split('#').next().unwrap_or(list);
+    (!list.is_empty() && !list.starts_with("RD") && !list.starts_with("UL")).then(|| list.to_string())
+}
+
+pub fn clip_key(extractor: &str, id: &str) -> String {
+    if extractor.is_empty() || id.is_empty() {
+        return String::new();
+    }
+    format!("{}:{}", extractor.to_ascii_lowercase(), id)
+}
+
+pub fn parse_playlist(root: &Value) -> PlaylistInfo {
+    let empty = vec![];
+    let ie = s(root, "ie_key").or_else(|| s(root, "extractor_key")).unwrap_or("");
+    let entries = root
+        .get("entries")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty)
+        .iter()
+        .filter_map(|e| {
+            let url = s(e, "url").or_else(|| s(e, "webpage_url"))?;
+            let url = if url.starts_with("http") { url.to_string() } else { format!("https://www.youtube.com/watch?v={url}") };
+            let thumb = s(e, "thumbnail").map(str::to_string).or_else(|| {
+                e.get("thumbnails").and_then(Value::as_array).and_then(|t| t.last()).and_then(|t| s(t, "url")).map(str::to_string)
+            });
+            let title = s(e, "title").unwrap_or("(ไม่มีชื่อ)");
+            // flat entries of deleted/private videos come back with these titles
+            if title == "[Deleted video]" || title == "[Private video]" {
+                return None;
+            }
+            Some(PlaylistEntry {
+                key: clip_key(s(e, "ie_key").unwrap_or(ie), s(e, "id").unwrap_or("")),
+                url,
+                title: title.to_string(),
+                duration: f(e, "duration"),
+                thumbnail: thumb,
+            })
+        })
+        .take(MAX_PLAYLIST)
+        .collect();
+    PlaylistInfo {
+        title: s(root, "title").unwrap_or("Playlist").to_string(),
+        uploader: s(root, "uploader").or_else(|| s(root, "channel")).map(str::to_string),
+        platform: platform_name(root),
+        url: s(root, "webpage_url").or_else(|| s(root, "original_url")).unwrap_or("").to_string(),
+        entries,
+    }
+}
+
+/// The yt-dlp -f value for a playlist-wide quality ("best", "1080", "720").
+pub fn preset_selector(preset: &str) -> String {
+    let h = match preset {
+        "1080" => "[height<=1080]",
+        "720" => "[height<=720]",
+        _ => "",
+    };
+    format!("bv*{h}[fps<=?60][dynamic_range=?SDR]+ba[ext=m4a]/bv*{h}[fps<=?60]+ba[ext=m4a]/bv*{h}[fps<=?60]+ba/b{h}[fps<=?60]/b{h}/b")
 }
 
 pub fn codec_name(vcodec: &str) -> &'static str {
@@ -186,6 +286,8 @@ pub fn parse_info(root: &Value) -> VideoInfo {
         uploader: s(info, "uploader").or_else(|| s(info, "channel")).map(str::to_string),
         url: s(info, "webpage_url").or_else(|| s(info, "original_url")).unwrap_or("").to_string(),
         qualities: qualities(info),
+        key: clip_key(s(info, "extractor_key").unwrap_or(""), s(info, "id").unwrap_or("")),
+        upload_date: s(info, "upload_date").map(str::to_string),
     }
 }
 
@@ -283,6 +385,35 @@ mod tests {
         let q = qualities(&v);
         assert_eq!(q[0].label, "720p");
         assert_eq!(q[0].selector, "hd+bestaudio[ext=m4a]/hd+bestaudio/hd");
+    }
+
+    #[test]
+    fn playlist_urls() {
+        assert!(is_playlist_url("https://www.youtube.com/playlist?list=PLabc"));
+        assert!(is_playlist_url("https://www.youtube.com/@SomeChannel/videos"));
+        assert!(!is_playlist_url("https://www.youtube.com/watch?v=x&list=PLabc"));
+        assert!(!is_playlist_url("https://www.tiktok.com/@user/video/1"));
+        assert_eq!(playlist_of_watch_url("https://www.youtube.com/watch?v=x&list=PLabc&index=2").as_deref(), Some("PLabc"));
+        assert_eq!(playlist_of_watch_url("https://www.youtube.com/watch?v=rVG0yP9Nx3o&list=RDrVG0yP9Nx3o&start_radio=1"), None);
+        assert_eq!(playlist_of_watch_url("https://www.youtube.com/watch?v=x"), None);
+    }
+
+    #[test]
+    fn parses_flat_playlist() {
+        let v = json!({"_type": "playlist", "title": "My list", "uploader": "Ch", "extractor_key": "YoutubeTab",
+            "webpage_url": "https://www.youtube.com/playlist?list=PL1", "entries": [
+            {"ie_key": "Youtube", "id": "aaa", "url": "https://www.youtube.com/watch?v=aaa", "title": "One", "duration": 61.0,
+             "thumbnails": [{"url": "s.jpg"}, {"url": "b.jpg"}]},
+            {"ie_key": "Youtube", "id": "bbb", "url": "bbb", "title": "[Private video]"},
+            {"ie_key": "Youtube", "id": "ccc", "url": "ccc", "title": "Three"}
+        ]});
+        let p = parse_playlist(&v);
+        assert_eq!(p.title, "My list");
+        assert_eq!(p.entries.len(), 2);
+        assert_eq!(p.entries[0].thumbnail.as_deref(), Some("b.jpg"));
+        assert_eq!(p.entries[0].key, "youtube:aaa");
+        assert_eq!(p.entries[1].url, "https://www.youtube.com/watch?v=ccc");
+        assert!(preset_selector("720").starts_with("bv*[height<=720]"));
     }
 
     #[test]

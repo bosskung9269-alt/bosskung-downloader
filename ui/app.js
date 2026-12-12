@@ -9,7 +9,10 @@ const $ = (id) => document.getElementById(id);
 const state = {
   info: null,      // VideoInfo from fetch_info
   choice: null,    // { selector, label, audioOnly }
-  settings: { save_dir: '', container: 'mp4', audio_format: 'mp3' },
+  settings: { save_dir: '', container: 'mp4', audio_format: 'mp3', concurrency: 2, name_template: 'title_quality', notify: true },
+  list: null,      // PlaylistInfo when a playlist is shown
+  seen: null,      // history entry when this clip was downloaded before
+  playlistUrl: '', // playlist of a watch?v=…&list=… link
   jobs: new Map(), // id -> { el, title, file }
 };
 
@@ -44,12 +47,19 @@ async function fetchInfo(e) {
   if (!url) { $('url').focus(); return; }
   $('fetchError').classList.add('hidden');
   $('infoCard').classList.add('hidden');
+  $('listCard').classList.add('hidden');
   $('loading').classList.remove('hidden');
   $('fetchBtn').disabled = true;
   try {
-    const info = await invoke('fetch_info', { url });
-    state.info = info;
-    renderInfo(info);
+    const r = await invoke('fetch_info', { url });
+    if (r.kind === 'playlist') {
+      renderList(r.list);
+    } else {
+      state.info = r.info;
+      state.seen = r.seen || null;
+      state.playlistUrl = r.playlist_url || '';
+      renderInfo(r.info);
+    }
   } catch (err) {
     $('fetchError').textContent = String(err);
     $('fetchError').classList.remove('hidden');
@@ -94,7 +104,147 @@ function renderInfo(info) {
 
   // default: the highest real quality
   select(info.qualities.length ? box.children[1] : first);
+
+  // file name, cut range, "downloaded before", "whole playlist"
+  $('fileName').value = info.title;
+  $('nameReset').classList.add('hidden');
+  $('cutOn').checked = false;
+  $('cutBox').classList.add('hidden');
+  $('cutStart').value = '0:00';
+  $('cutEnd').value = info.duration ? fmtTime(info.duration) : '';
+  $('cutOn').disabled = !info.duration;
+  checkCut();
+  const seen = state.seen;
+  $('seenNote').classList.toggle('hidden', !seen);
+  if (seen) $('seenText').textContent = `⚠ เคยโหลดคลิปนี้แล้วเมื่อ ${fmtDate(seen.date)}${seen.what ? ' · ' + seen.what : ''}`;
+  $('listNote').classList.toggle('hidden', !state.playlistUrl);
   $('infoCard').classList.remove('hidden');
+}
+
+function fmtDate(secs) {
+  return new Date(secs * 1000).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+// "1:20", "01:02:05", "75" -> seconds; null when not a time
+function parseTime(s) {
+  s = String(s || '').trim();
+  if (!/^(\d+(\.\d+)?|\d+:[0-5]?\d(\.\d+)?|\d+:[0-5]?\d:[0-5]?\d(\.\d+)?)$/.test(s)) return null;
+  return s.split(':').reduce((t, p) => t * 60 + parseFloat(p), 0);
+}
+
+// [start, end] in seconds, or null when cutting is off. Throws a message when the times are wrong.
+function cutRange() {
+  if (!$('cutOn').checked) return null;
+  const a = parseTime($('cutStart').value), b = parseTime($('cutEnd').value);
+  const dur = state.info && state.info.duration;
+  if (a == null || b == null) throw 'ใส่เวลาแบบ 1:20 หรือ 01:02:05';
+  if (b <= a) throw 'เวลาจบต้องมากกว่าเวลาเริ่ม';
+  if (dur && a >= dur) throw 'เวลาเริ่มเกินความยาวคลิป (' + fmtTime(dur) + ')';
+  return [a, dur ? Math.min(b, dur) : b];
+}
+function checkCut() {
+  const out = $('cutInfo');
+  try {
+    const r = cutRange();
+    out.textContent = r ? 'ได้ ' + fmtTime(r[1] - r[0]) : '';
+    out.classList.remove('err');
+    return true;
+  } catch (e) {
+    out.textContent = e;
+    out.classList.add('err');
+    return false;
+  }
+}
+
+// ---------- playlist ----------
+const LIST_LIMIT_NOTE = 500;
+function renderList(list) {
+  state.list = list;
+  $('listPlatform').textContent = list.platform || 'Playlist';
+  $('listTitle').textContent = list.title;
+  const total = list.entries.reduce((s, e) => s + (e.duration || 0), 0);
+  $('listDetails').textContent = [list.uploader, `${list.entries.length} คลิป`, total ? 'รวม ' + fmtTime(total) : '',
+    list.entries.length >= LIST_LIMIT_NOTE ? `แสดง ${LIST_LIMIT_NOTE} คลิปแรก` : ''].filter(Boolean).join(' · ');
+  $('listItems').replaceChildren(...list.entries.map((e, i) => {
+    const row = document.createElement('label');
+    row.className = 'list-item';
+    row.innerHTML = '<input type="checkbox" checked><span class="li-n"></span><img alt="" loading="lazy"><span class="li-t"></span><span class="li-d muted"></span>';
+    row.querySelector('.li-n').textContent = i + 1;
+    const img = row.querySelector('img');
+    if (e.thumbnail) img.src = e.thumbnail; else img.style.visibility = 'hidden';
+    row.querySelector('.li-t').textContent = e.title;
+    row.querySelector('.li-d').textContent = fmtTime(e.duration);
+    row.querySelector('input').onchange = listCount;
+    row._entry = e;
+    return row;
+  }));
+  $('listAll').checked = true;
+  fillListFormats();
+  listCount();
+  $('infoCard').classList.add('hidden');
+  $('listCard').classList.remove('hidden');
+}
+function listChecked() {
+  return [...$('listItems').children].filter((r) => r.querySelector('input').checked).map((r) => r._entry);
+}
+function listCount() {
+  const n = listChecked().length;
+  const all = $('listItems').children.length;
+  $('listCount').textContent = `เลือก ${n} จาก ${all} คลิป`;
+  $('listAll').checked = n === all;
+  $('listAll').indeterminate = n > 0 && n < all;
+  $('listDownload').textContent = n ? `ดาวน์โหลด ${n} คลิป` : 'เลือกคลิปก่อน';
+  $('listDownload').disabled = !n;
+}
+function fillListFormats() {
+  const audio = $('listQuality').value === 'audio';
+  const list = audio ? AUDIO_FORMATS : VIDEO_FORMATS;
+  const want = audio ? state.settings.audio_format : state.settings.container;
+  $('listFormat').innerHTML = list.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  $('listFormat').value = list.some(([v]) => v === want) ? want : list[0][0];
+}
+// same as "ดีที่สุด" in the clip card, capped at a height for the 1080/720 presets
+function presetSelector(p) {
+  const h = p === '1080' ? '[height<=1080]' : p === '720' ? '[height<=720]' : '';
+  return `bv*${h}[fps<=?60][dynamic_range=?SDR]+ba[ext=m4a]/bv*${h}[fps<=?60]+ba[ext=m4a]/bv*${h}[fps<=?60]+ba/b${h}[fps<=?60]/b${h}/b`;
+}
+async function downloadList() {
+  const entries = listChecked();
+  if (!entries.length) return;
+  const preset = $('listQuality').value;
+  const audio = preset === 'audio';
+  const fmt = $('listFormat').value.toUpperCase();
+  const what = audio ? 'เสียง · ' + fmt : $('listQuality').selectedOptions[0].textContent + ' · ' + fmt;
+  $('listDownload').disabled = true;
+  try {
+    for (const e of entries) {
+      const meta = { key: e.key || '', title: e.title, platform: state.list.platform, thumbnail: e.thumbnail || null, what };
+      const req = {
+        // no label: the file name gets the height the clip really came in at
+        url: e.url, selector: audio ? '' : presetSelector(preset), label: '',
+        audio_only: audio, container: $('listFormat').value, dir: state.settings.save_dir,
+        name: '', section: null, template: state.settings.name_template, meta,
+      };
+      const id = await invoke('start_download', { req });
+      addJob(id, meta, what, audio ? fmt : '');
+    }
+    $('listCard').classList.add('hidden');
+    $('url').value = '';
+    $('url').focus();
+  } catch (err) {
+    alert(String(err));
+  } finally {
+    $('listDownload').disabled = false;
+  }
+}
+async function openPlaylist() {
+  const url = state.playlistUrl;
+  if (!url) return;
+  $('infoCard').classList.add('hidden');
+  $('loading').classList.remove('hidden');
+  try { renderList(await invoke('fetch_playlist', { url })); }
+  catch (err) { $('fetchError').textContent = String(err); $('fetchError').classList.remove('hidden'); }
+  finally { $('loading').classList.add('hidden'); }
 }
 
 function select(btn) {
@@ -124,6 +274,10 @@ async function loadSettings() {
   try { state.settings = await invoke('get_settings'); } catch (e) {}
   state.settings.container = state.settings.container || 'mp4';
   state.settings.audio_format = state.settings.audio_format || 'mp3';
+  state.settings.concurrency = state.settings.concurrency || 2;
+  state.settings.name_template = state.settings.name_template || 'title_quality';
+  if (state.settings.notify == null) state.settings.notify = true;
+  $('listDir').textContent = state.settings.save_dir;
   $('saveDir').textContent = state.settings.save_dir;
   $('saveDir').title = state.settings.save_dir;
   fillFormats(!!(state.choice && state.choice.audioOnly));
@@ -137,27 +291,39 @@ async function pickDir() {
   state.settings.save_dir = dir;
   $('saveDir').textContent = dir;
   $('saveDir').title = dir;
+  $('listDir').textContent = dir;
   saveSettings();
 }
 
 // ---------- queue ----------
 async function startDownload() {
   if (!state.info || !state.choice) return;
+  if (!checkCut()) { $('cutStart').focus(); return; }
   const c = state.choice;
+  const section = cutRange();
+  const fmt = currentFormat().toUpperCase();
+  const what = (c.audioOnly ? 'เสียง · ' + fmt : (c.label || 'ดีที่สุด') + ' · ' + fmt) +
+    (section ? ` · ตัด ${fmtTime(section[0])}–${fmtTime(section[1])}` : '');
+  const info = state.info;
+  const name = $('fileName').value.trim();
   const req = {
-    url: state.info.url || $('url').value.trim(),
+    url: info.url || $('url').value.trim(),
     selector: c.selector,
     label: c.label,
     audio_only: c.audioOnly,
     container: currentFormat(),
     dir: state.settings.save_dir,
+    // the clip's own title is left to yt-dlp; only a name the user changed is sent
+    name: name && name !== info.title ? name : '',
+    section,
+    template: state.settings.name_template,
+    meta: { key: info.key || '', title: name || info.title, platform: info.platform, thumbnail: info.thumbnail || null, what },
   };
   const btn = $('downloadBtn');
   btn.disabled = true;
   try {
     const id = await invoke('start_download', { req });
-    const fmt = req.container.toUpperCase();
-    addJob(id, state.info, c.audioOnly ? 'เสียง · ' + fmt : (c.label || 'ดีที่สุด') + ' · ' + fmt, c.audioOnly ? fmt : '');
+    addJob(id, { ...info, title: name || info.title }, what, c.audioOnly ? fmt : '');
     $('url').value = '';
     $('infoCard').classList.add('hidden');
     $('url').focus();
@@ -176,7 +342,7 @@ function addJob(id, info, what, audioFmt) {
     return;
   }
   const el = $('jobTpl').content.firstElementChild.cloneNode(true);
-  const j = { el, file: null, audioOnly: !!audioFmt, audioFmt };
+  const j = { el, file: null, audioOnly: !!audioFmt, audioFmt, cut: / · ตัด /.test(what) };
   fillJobHead(j, info, what, audioFmt);
   el.querySelector('.act-cancel').onclick = () => invoke('cancel_download', { id });
   el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.file || state.settings.save_dir });
@@ -191,6 +357,7 @@ function fillJobHead(j, info, what, audioFmt) {
   if (!info) return;
   j.audioOnly = !!audioFmt;
   j.audioFmt = audioFmt;
+  j.cut = / · ตัด /.test(what);
   j.el.querySelector('.job-title').textContent = info.title;
   j.el.querySelector('.job-sub').textContent = `${info.platform} · ${what}`;
   const img = j.el.querySelector('.job-thumb');
@@ -228,7 +395,7 @@ function setJobState(j, ev) {
       break;
     }
     case 'processing':
-      status.textContent = j.audioOnly ? `กำลังแปลงเป็น ${j.audioFmt || 'ไฟล์เสียง'}…` : 'กำลังรวมภาพกับเสียง…';
+      status.textContent = j.cut ? 'กำลังตัดช่วง…' : j.audioOnly ? `กำลังแปลงเป็น ${j.audioFmt || 'ไฟล์เสียง'}…` : 'กำลังรวมภาพกับเสียง…';
       fill.style.width = '100%';
       break;
     case 'done':
@@ -507,6 +674,109 @@ $('depsFix').onclick = fixDeps;
 $('deps').addEventListener('click', (e) => { if (e.target === $('deps')) closeDeps(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDeps(); });
 
+// ---------- clip card extras / playlist wiring ----------
+$('fileName').addEventListener('input', () => {
+  $('nameReset').classList.toggle('hidden', !state.info || $('fileName').value === state.info.title);
+});
+$('nameReset').onclick = () => { if (state.info) $('fileName').value = state.info.title; $('nameReset').classList.add('hidden'); };
+$('cutOn').onchange = () => { $('cutBox').classList.toggle('hidden', !$('cutOn').checked); checkCut(); if ($('cutOn').checked) $('cutStart').select(); };
+$('cutStart').addEventListener('input', checkCut);
+$('cutEnd').addEventListener('input', checkCut);
+$('seenOpen').onclick = () => state.seen && invoke('open_in_explorer', { path: state.seen.file });
+$('listOpen').onclick = openPlaylist;
+$('listAll').onchange = () => {
+  for (const r of $('listItems').children) r.querySelector('input').checked = $('listAll').checked;
+  listCount();
+};
+$('listQuality').onchange = fillListFormats;
+$('listDownload').onclick = downloadList;
+
+// ---------- ประวัติการโหลด ----------
+let historyItems = [];
+function renderHistory() {
+  const q = $('historySearch').value.trim().toLowerCase();
+  const items = historyItems.filter((h) => !q || `${h.title} ${h.platform} ${h.file} ${h.url}`.toLowerCase().includes(q));
+  $('historyClear').disabled = !historyItems.length;
+  if (!items.length) {
+    $('historyList').innerHTML = `<p class="muted history-empty">${historyItems.length ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีประวัติการโหลด'}</p>`;
+    return;
+  }
+  $('historyList').replaceChildren(...items.map((h) => {
+    const row = document.createElement('div');
+    row.className = 'h-item' + (h.exists ? '' : ' gone');
+    row.innerHTML = '<img alt=""><div class="h-main"><b></b><small></small></div><div class="h-acts">' +
+      '<button class="ghost small h-open">เปิดไฟล์</button><button class="ghost small h-dir">โฟลเดอร์</button>' +
+      '<button class="ghost small h-copy" title="คัดลอกลิงก์">🔗</button><button class="ghost small h-del" title="ลบออกจากประวัติ">✕</button></div>';
+    const img = row.querySelector('img');
+    if (h.thumbnail) img.src = h.thumbnail; else img.style.visibility = 'hidden';
+    row.querySelector('b').textContent = h.title;
+    row.querySelector('small').textContent = [h.platform, h.what, fmtDate(h.date), h.exists ? '' : '⚠ ไม่พบไฟล์ (ถูกย้ายหรือลบ)'].filter(Boolean).join(' · ');
+    row.title = h.file;
+    row.querySelector('.h-open').disabled = !h.exists;
+    row.querySelector('.h-open').onclick = () => invoke('open_in_explorer', { path: h.file });
+    row.querySelector('.h-dir').onclick = () => invoke('open_in_explorer', { path: h.file.replace(/[\\/][^\\/]*$/, '') });
+    row.querySelector('.h-copy').onclick = async (ev) => {
+      try { await navigator.clipboard.writeText(h.url); ev.target.textContent = '✓'; setTimeout(() => (ev.target.textContent = '🔗'), 1200); } catch (e) {}
+    };
+    row.querySelector('.h-del').onclick = async () => {
+      await invoke('history_remove', { file: h.file });
+      historyItems = historyItems.filter((x) => x.file !== h.file);
+      renderHistory();
+    };
+    return row;
+  }));
+}
+async function openHistory() {
+  $('history').classList.remove('hidden');
+  $('historySearch').value = '';
+  $('historyList').innerHTML = '<p class="muted history-empty">กำลังโหลด…</p>';
+  try { historyItems = await invoke('history_list'); } catch (e) { historyItems = []; }
+  renderHistory();
+  $('historySearch').focus();
+}
+$('historyBtn').onclick = () => { closeMenu(); openHistory(); };
+$('historyClose').onclick = () => $('history').classList.add('hidden');
+$('history').addEventListener('click', (e) => { if (e.target === $('history')) $('history').classList.add('hidden'); });
+$('historySearch').addEventListener('input', renderHistory);
+$('historyClear').onclick = async () => {
+  if (!confirm('ล้างประวัติการโหลดทั้งหมด? (ไฟล์ที่โหลดไว้จะไม่ถูกลบ)')) return;
+  await invoke('history_clear');
+  historyItems = [];
+  renderHistory();
+};
+
+// ---------- ตั้งค่า ----------
+const NAME_EXAMPLES = {
+  title_quality: 'เช่น เพลงใหม่ [1080p60].mp4',
+  title: 'เช่น เพลงใหม่.mp4',
+  uploader_title: 'เช่น BossKung - เพลงใหม่.mp4',
+  date_title: 'เช่น 2026-12-12 - เพลงใหม่.mp4',
+};
+function openSettings() {
+  const s = state.settings;
+  $('setParallel').value = String(s.concurrency || 2);
+  $('setName').value = s.name_template || 'title_quality';
+  $('setNotify').checked = s.notify !== false;
+  $('setNameExample').textContent = NAME_EXAMPLES[$('setName').value];
+  $('settingsDlg').classList.remove('hidden');
+}
+function applySettings() {
+  state.settings.concurrency = parseInt($('setParallel').value, 10);
+  state.settings.name_template = $('setName').value;
+  state.settings.notify = $('setNotify').checked;
+  $('setNameExample').textContent = NAME_EXAMPLES[$('setName').value];
+  saveSettings();
+}
+['setParallel', 'setName', 'setNotify'].forEach((id) => ($(id).onchange = applySettings));
+$('settingsBtn').onclick = () => { closeMenu(); openSettings(); };
+$('settingsClose').onclick = () => $('settingsDlg').classList.add('hidden');
+$('settingsDlg').addEventListener('click', (e) => { if (e.target === $('settingsDlg')) $('settingsDlg').classList.add('hidden'); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  $('history').classList.add('hidden');
+  $('settingsDlg').classList.add('hidden');
+});
+
 listen('job', (e) => onJobEvent(e.payload));
 loadSettings();
 invoke('app_version').then((v) => { if (v) $('appVersion').textContent = 'v' + v; }).catch(() => {});
@@ -525,7 +795,7 @@ function devStub() {
   let stubVersion = '2026.12.06';
   const sample = {
     title: 'ตัวอย่างคลิป — ทดสอบหน้าจอ BossKung Downloader', platform: 'YouTube', uploader: 'BossKung',
-    duration: 754, thumbnail: '', url: 'https://www.youtube.com/watch?v=demo',
+    duration: 754, thumbnail: '', url: 'https://www.youtube.com/watch?v=demo', key: 'youtube:demo',
     qualities: [
       { label: '2160p60', selector: '315+ba', p: 2160, fps: 60, codec: 'VP9', size: 1.2e9 },
       { label: '1440p60', selector: '308+ba', p: 1440, fps: 60, codec: 'VP9', size: 6.1e8 },
@@ -536,28 +806,65 @@ function devStub() {
     ],
   };
   const fire = (p) => handlers.forEach((h) => h({ payload: p }));
+  let stubSettings = { save_dir: 'C:\\Users\\you\\Downloads\\BossKung Downloader', container: 'mp4', audio_format: 'mp3', concurrency: 2, name_template: 'title_quality', notify: true };
+  const day = 86400, now = Math.floor(Date.now() / 1000);
+  let stubHistory = [
+    { key: 'youtube:demo', url: 'https://www.youtube.com/watch?v=demo', title: 'ตัวอย่างคลิป — ทดสอบหน้าจอ BossKung Downloader', platform: 'YouTube', thumbnail: null, file: 'C:\\Users\\you\\Downloads\\BossKung Downloader\\demo [1080p60].mp4', what: '1080p60 · MP4', date: now - 3600, exists: true },
+    { key: 'tiktok:1', url: 'https://www.tiktok.com/@a/video/1', title: 'คลิป TikTok เต้น', platform: 'TikTok', thumbnail: null, file: 'C:\\Users\\you\\Downloads\\BossKung Downloader\\tiktok [1080p30].mp4', what: '1080p30 · MP4', date: now - day, exists: true },
+    { key: 'youtube:song', url: 'https://www.youtube.com/watch?v=song', title: 'เพลงโปรด (Official MV)', platform: 'YouTube', thumbnail: null, file: 'C:\\Users\\you\\Music\\เพลงโปรด.mp3', what: 'เสียง · MP3 · ตัด 0:30–1:45', date: now - 3 * day, exists: false },
+  ];
+  const samplePlaylist = {
+    title: 'เพลงฮิตประจำสัปดาห์', uploader: 'BossKung', platform: 'YouTube', url: 'https://www.youtube.com/playlist?list=PLdemo',
+    entries: Array.from({ length: 12 }, (_, i) => ({ url: 'https://www.youtube.com/watch?v=p' + i, title: `เพลงที่ ${i + 1} — ตัวอย่างชื่อคลิปใน Playlist`, duration: 150 + i * 17, thumbnail: null, key: 'youtube:p' + i })),
+  };
+  const waiting = [];
+  let runningNow = 0;
+  function pump() {
+    while (runningNow < (stubSettings.concurrency || 2) && waiting.length) {
+      const id = waiting.shift();
+      if (stopped.has(id)) continue;
+      runningNow++;
+      let pct = 0;
+      const t = setInterval(() => {
+        if (stopped.has(id)) { clearInterval(t); runningNow--; pump(); return; }
+        pct += 7;
+        if (pct < 100) fire({ id, state: 'downloading', percent: pct, downloaded: pct * 3e6, total: 3e8, speed: 8.4e6, eta: (100 - pct) / 2, part: pct > 70 ? 2 : 1 });
+        else {
+          clearInterval(t);
+          fire({ id, state: 'processing', part: 2 });
+          setTimeout(() => { fire({ id, state: 'done', file: 'C:\\Users\\you\\Downloads\\BossKung Downloader\\demo [1080p60].mp4' }); runningNow--; pump(); }, 900);
+        }
+      }, 250);
+    }
+  }
   return {
     core: {
       invoke: async (cmd, args) => {
         await new Promise((r) => setTimeout(r, 300));
         if (cmd === 'fetch_info') {
           if (!/^https?:/.test(args.url)) throw 'กรุณาวางลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://';
-          return sample;
+          if (/playlist\?list=/.test(args.url)) return { kind: 'playlist', list: samplePlaylist };
+          return {
+            kind: 'video', info: sample,
+            seen: /seen/.test(args.url) ? stubHistory[0] : null,
+            playlist_url: /[?&]list=PL/.test(args.url) ? 'https://www.youtube.com/playlist?list=PLdemo' : null,
+          };
         }
-        if (cmd === 'get_settings') return { save_dir: 'C:\\Users\\you\\Downloads\\BossKung Downloader', container: 'mp4', audio_format: 'mp3' };
+        if (cmd === 'fetch_playlist') return samplePlaylist;
+        if (cmd === 'history_list') return stubHistory;
+        if (cmd === 'history_remove') { stubHistory = stubHistory.filter((h) => h.file !== args.file); return; }
+        if (cmd === 'history_clear') { stubHistory = []; return; }
+        if (cmd === 'save_settings') { stubSettings = args.value; return; }
+        if (cmd === 'get_settings') return { ...stubSettings };
         // preview: the startup check "finds" a newer version once, so the modal can be seen
         if (cmd === 'tool_status') return { ytdlp_version: stubVersion, ffmpeg: true, missing: /deps=missing/.test(location.search) && !stubFixed ? 2 : 0 };
         if (cmd === 'update_ytdlp') { stubVersion = '2026.12.20'; return 'Updated yt-dlp to stable@2026.12.20'; }
         if (cmd === 'start_download') {
+          // preview: runs at most `concurrency` jobs at once, like the real queue
           const id = next++;
           setTimeout(() => fire({ id, state: 'queued' }), 0);
-          let pct = 0;
-          const t = setInterval(() => {
-            if (stopped.has(id)) return clearInterval(t);
-            pct += 7;
-            if (pct < 100) fire({ id, state: 'downloading', percent: pct, downloaded: pct * 3e6, total: 3e8, speed: 8.4e6, eta: (100 - pct) / 2, part: pct > 70 ? 2 : 1 });
-            else { clearInterval(t); fire({ id, state: 'processing', part: 2 }); setTimeout(() => fire({ id, state: 'done', file: 'C:\\Users\\you\\Downloads\\BossKung Downloader\\demo [1080p60].mp4' }), 900); }
-          }, 250);
+          waiting.push(id);
+          setTimeout(pump, 10);
           return id;
         }
         if (cmd === 'cancel_download') { stopped.add(args.id); fire({ id: args.id, state: 'cancelled' }); return; }

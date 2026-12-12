@@ -3,6 +3,7 @@
 mod deps;
 mod downloader;
 mod formats;
+mod history;
 mod progress;
 mod settings;
 mod updater;
@@ -27,9 +28,9 @@ struct ToolStatus {
 }
 
 #[tauri::command]
-async fn fetch_info(url: String, state: State<'_, AppState>) -> Result<formats::VideoInfo, String> {
+async fn fetch_info(url: String, state: State<'_, AppState>) -> Result<downloader::Fetched, String> {
     let tools = state.tools.read().unwrap().clone();
-    tauri::async_runtime::spawn_blocking(move || downloader::fetch_info(&tools, &url))
+    tauri::async_runtime::spawn_blocking(move || downloader::fetch(&tools, &url))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -142,8 +143,52 @@ fn get_settings() -> settings::Settings {
 }
 
 #[tauri::command]
-fn save_settings(value: settings::Settings) -> Result<(), String> {
+fn save_settings(value: settings::Settings, state: State<'_, AppState>) -> Result<(), String> {
+    state.jobs.set_parallel(value.concurrency as usize);
     settings::save(&value)
+}
+
+/// Lists all clips of a playlist (used by "โหลดทั้ง Playlist นี้" on a watch?v=…&list= link).
+#[tauri::command]
+async fn fetch_playlist(url: String, state: State<'_, AppState>) -> Result<formats::PlaylistInfo, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || downloader::fetch_playlist(&tools, &url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Windows only shows notifications from an app whose id (AppUserModelID) it knows.
+/// Registering the id under HKCU gives the toasts the app's name and icon.
+fn register_toast_id() {
+    use std::os::windows::process::CommandExt;
+    let dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("BossKung Downloader");
+    let icon = dir.join("icon.png");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&icon, include_bytes!("../icons/128x128@2x.png"));
+    let key = r"HKCU\Software\Classes\AppUserModelId\com.bosskung.downloader";
+    for (name, value) in [("DisplayName", "BossKung Downloader".to_string()), ("IconUri", icon.to_string_lossy().into_owned())] {
+        let _ = std::process::Command::new("reg")
+            .args(["add", key, "/v", name, "/t", "REG_EXPAND_SZ", "/d", &value, "/f"])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[tauri::command]
+fn history_list() -> Vec<history::Listed> {
+    history::list()
+}
+
+#[tauri::command]
+fn history_remove(file: String) -> Result<(), String> {
+    history::remove(&file)
+}
+
+#[tauri::command]
+fn history_clear() -> Result<(), String> {
+    history::clear()
 }
 
 #[tauri::command]
@@ -186,9 +231,11 @@ fn open_in_explorer(path: String, create: Option<bool>) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            std::thread::spawn(register_toast_id);
             let tools = Arc::new(RwLock::new(downloader::find_tools(app.path().resource_dir().ok())));
-            let jobs = Manager::new(app.handle().clone(), tools.clone());
+            let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
             app.manage(AppState { tools, jobs });
             Ok(())
         })
@@ -206,6 +253,10 @@ fn main() {
             install_app_update,
             get_settings,
             save_settings,
+            fetch_playlist,
+            history_list,
+            history_remove,
+            history_clear,
             pick_folder,
             open_in_explorer
         ])

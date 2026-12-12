@@ -25,6 +25,14 @@
           <span class="mi-icon">⟳</span>
           <span class="mi-text"><b>อัปเดตตัวโหลด</b><small id="toolStatus">กำลังตรวจตัวโหลด…</small></span>
         </button>
+        <button id="historyBtn" class="menu-item" role="menuitem">
+          <span class="mi-icon">🕘</span>
+          <span class="mi-text"><b>ประวัติการโหลด</b><small>ดู เปิด หรือค้นหาไฟล์ที่เคยโหลด</small></span>
+        </button>
+        <button id="settingsBtn" class="menu-item" role="menuitem">
+          <span class="mi-icon">⚙</span>
+          <span class="mi-text"><b>ตั้งค่า</b><small>โหลดพร้อมกัน · ชื่อไฟล์ · แจ้งเตือน</small></span>
+        </button>
         <button id="depsBtn" class="menu-item" role="menuitem">
           <span class="mi-icon">⬇</span>
           <span class="mi-text"><b>ส่วนประกอบที่จำเป็น</b><small id="depsSummary">ตรวจ / ดาวน์โหลด yt-dlp, FFmpeg, Deno</small></span>
@@ -57,10 +65,37 @@
           <p id="details" class="muted"></p>
         </div>
       </div>
+      <div id="seenNote" class="note-bar seen hidden">
+        <span id="seenText"></span>
+        <button id="seenOpen" class="link">เปิดไฟล์</button>
+      </div>
+      <div id="listNote" class="note-bar hidden">
+        <span>คลิปนี้อยู่ใน Playlist</span>
+        <button id="listOpen" class="link">โหลดทั้ง Playlist นี้ →</button>
+      </div>
 
       <h3>เลือกคุณภาพ</h3>
       <div id="qualities" class="qualities"></div>
       <p class="hint muted">แสดงเฉพาะความละเอียดและเฟรมเรตที่คลิปนี้มีจริง (สูงสุด 60fps)</p>
+
+      <div class="extra-row">
+        <div class="field grow">
+          <label for="fileName">ชื่อไฟล์</label>
+          <div class="name-wrap">
+            <input id="fileName" type="text" spellcheck="false" autocomplete="off">
+            <button id="nameReset" class="ghost small hidden" title="ใช้ชื่อคลิปเดิม">คืนค่า</button>
+          </div>
+        </div>
+        <div class="field cut-field">
+          <label class="switch"><input type="checkbox" id="cutOn"><span class="knob"></span>ตัดเฉพาะช่วง</label>
+          <div id="cutBox" class="cut-box hidden">
+            <input id="cutStart" type="text" placeholder="0:00" aria-label="เริ่ม">
+            <span class="muted">ถึง</span>
+            <input id="cutEnd" type="text" placeholder="0:00" aria-label="จบ">
+            <span id="cutInfo" class="cut-info muted"></span>
+          </div>
+        </div>
+      </div>
 
       <div class="save-row">
         <div class="field grow">
@@ -79,6 +114,39 @@
           </select>
         </div>
         <button id="downloadBtn" class="primary big">ดาวน์โหลด</button>
+      </div>
+    </section>
+
+    <section id="listCard" class="card hidden">
+      <div class="list-head">
+        <span id="listPlatform" class="badge"></span>
+        <h2 id="listTitle"></h2>
+        <p id="listDetails" class="muted"></p>
+      </div>
+      <div class="list-tools">
+        <label class="check"><input type="checkbox" id="listAll" checked> เลือกทั้งหมด</label>
+        <span id="listCount" class="muted"></span>
+      </div>
+      <div id="listItems" class="list-items"></div>
+      <div class="save-row">
+        <div class="field">
+          <label for="listQuality">คุณภาพ</label>
+          <select id="listQuality">
+            <option value="best">ดีที่สุด</option>
+            <option value="1080">ไม่เกิน 1080p</option>
+            <option value="720">ไม่เกิน 720p</option>
+            <option value="audio">เสียงอย่างเดียว</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="listFormat">ไฟล์</label>
+          <select id="listFormat"></select>
+        </div>
+        <div class="field grow">
+          <label>บันทึกที่</label>
+          <div class="folder"><span id="listDir" class="path"></span></div>
+        </div>
+        <button id="listDownload" class="primary big">ดาวน์โหลด</button>
       </div>
     </section>
 
@@ -107,6 +175,49 @@
       </div>
     </div>
   </template>
+
+  <div id="history" class="modal-back hidden">
+    <div class="modal deps-modal history-modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <div class="deps-head">
+        <h2 id="historyTitle">ประวัติการโหลด</h2>
+        <button id="historyClose" class="deps-x" aria-label="ปิด">✕</button>
+      </div>
+      <div class="history-tools">
+        <input id="historySearch" type="search" placeholder="ค้นหาชื่อคลิป หรือเว็บ…" spellcheck="false">
+        <button id="historyClear" class="ghost small danger">ล้างทั้งหมด</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
+  <div id="settingsDlg" class="modal-back hidden">
+    <div class="modal deps-modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="deps-head">
+        <h2 id="settingsTitle">ตั้งค่า</h2>
+        <button id="settingsClose" class="deps-x" aria-label="ปิด">✕</button>
+      </div>
+      <div class="set-row">
+        <div><b>โหลดพร้อมกัน</b><small>จำนวนไฟล์ที่โหลดในเวลาเดียวกัน</small></div>
+        <select id="setParallel">
+          <option value="1">1 ไฟล์</option><option value="2">2 ไฟล์</option>
+          <option value="3">3 ไฟล์</option><option value="4">4 ไฟล์</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <div><b>รูปแบบชื่อไฟล์</b><small id="setNameExample"></small></div>
+        <select id="setName">
+          <option value="title_quality">ชื่อคลิป [1080p60]</option>
+          <option value="title">ชื่อคลิป</option>
+          <option value="uploader_title">ช่อง - ชื่อคลิป</option>
+          <option value="date_title">วันที่ - ชื่อคลิป</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <div><b>แจ้งเตือนเมื่อโหลดเสร็จ</b><small>แจ้งที่มุมขวาล่าง ตอนหน้าต่างโปรแกรมไม่ได้อยู่ด้านหน้า</small></div>
+        <label class="switch only"><input type="checkbox" id="setNotify"><span class="knob"></span></label>
+      </div>
+    </div>
+  </div>
 
   <div id="deps" class="modal-back hidden">
     <div class="modal deps-modal" role="dialog" aria-modal="true" aria-labelledby="depsTitle">
