@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The Discord application ("BossKung Downloader" in the Discord Developer Portal). Empty = off.
-pub const APP_ID: &str = "";
+pub const APP_ID: &str = "1581218580278677516";
 
 const MIN_GAP: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_secs(30);
@@ -126,6 +126,19 @@ fn send(c: &mut DiscordIpcClient, s: &Status) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cargo test live_presence -- --ignored --nocapture  (Discord must be open; shows a status for 25 s)
+    #[test]
+    #[ignore]
+    fn live_presence() {
+        let mut c = connect().expect("Discord is not running, or the app id is wrong");
+        let s = Status { enabled: true, details: "กำลังโหลด: ทดสอบ BossKung Downloader".into(), state: "45% · YouTube".into(), since: Some(1_797_062_000) };
+        assert!(send(&mut c, &s), "set_activity failed");
+        println!("status sent - check your Discord profile");
+        std::thread::sleep(Duration::from_secs(25));
+        let _ = c.clear_activity();
+        let _ = c.close();
+    }
 
     #[test]
     fn fits_discord_limits() {

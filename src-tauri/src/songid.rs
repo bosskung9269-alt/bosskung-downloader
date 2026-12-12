@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// AcoustID application key (acoustid.org/new-application). Empty = fingerprint lookup off.
-pub const ACOUSTID_KEY: &str = "";
+pub const ACOUSTID_KEY: &str = "iMrxV1iwUq";
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct Song {
@@ -192,6 +192,19 @@ mod tests {
         assert_eq!((s.title.as_str(), s.artist.as_str(), s.year.as_deref()), ("Blinding Lights", "The Weeknd", Some("2020")));
         assert!(from_metadata(&json!({"title": "vlog"})).is_none());
         assert!(from_metadata(&json!({"track": "x"})).is_none(), "a track without an artist is not enough");
+    }
+
+    /// BK_SONG=<link> cargo test --release live_songid -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_songid() {
+        let url = std::env::var("BK_SONG").expect("BK_SONG");
+        let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin");
+        let tools = Tools { ytdlp: bin.join("yt-dlp.exe"), ffmpeg_dir: Some(bin.clone()), deno: Some(bin.join("deno.exe")), fpcalc: Some(bin.join("fpcalc.exe")) };
+        let section = std::env::var("BK_FROM").ok().and_then(|s| s.parse::<f64>().ok()).map(|a| [a, a + 60.0]);
+        let song = identify_url(&tools, &url, section).unwrap();
+        println!("{song:#?}");
+        assert!(song.is_some(), "no match");
     }
 
     #[test]
