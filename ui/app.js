@@ -487,7 +487,7 @@ async function downloadList() {
     $('url').value = '';
     $('url').focus();
   } catch (err) {
-    alert(String(err));
+    showModal('เกิดข้อผิดพลาด', 'ทำรายการนี้ไม่สำเร็จ', String(err), true);
   } finally {
     $('listDownload').disabled = false;
   }
@@ -587,7 +587,7 @@ async function startDownload() {
     $('infoCard').classList.add('hidden');
     $('url').focus();
   } catch (err) {
-    alert(String(err));
+    showModal('เกิดข้อผิดพลาด', 'ทำรายการนี้ไม่สำเร็จ', String(err), true);
   } finally {
     btn.disabled = false;
   }
@@ -775,33 +775,33 @@ async function checkAppUpdate(silent) {
   }
 }
 
-// "ตรวจพบเวอร์ชันใหม่": version, size, date and what is new; resolves true on Update, false on Cancel.
+// ---------- question modal (replaces confirm()) ----------
+// askModal({ title, text, detail, icon, ok, cancel, danger, facts: [[label, value]], changes: [] }) -> true / false
 let askResolve = null;
-async function askAppUpdate(up) {
-  const current = await invoke('app_version');
-  showModal('ตรวจพบเวอร์ชันใหม่', 'BossKung Downloader มีเวอร์ชันใหม่ให้อัปเดต กด Update เพื่อดาวน์โหลดและติดตั้ง โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ', `v${current} → v${up.version}`);
-  $('modalIcon').textContent = '↻';
+function askModal(o) {
+  if (appUpdating) return Promise.resolve(false);
+  if (askResolve) answerAsk(false); // a newer question replaces an unanswered one
+  showModal(o.title, o.text || '', o.detail || '');
+  $('modalIcon').textContent = o.icon || '?';
   $('modalIcon').classList.add('up');
-  const facts = [];
-  if (up.size) facts.push(['ขนาด', `${mb(up.size)} MB`]);
-  if (up.published) {
-    const d = new Date(up.published + 'T00:00:00');
-    facts.push(['ออกเมื่อ', isNaN(d) ? up.published : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })]);
-  }
-  const active = activeJobs();
-  if (active) facts.push(['คิวที่โหลดอยู่', `${active} รายการ (จะรอให้เสร็จก่อน)`]);
+  $('modalIcon').classList.toggle('info', !o.danger);
+  $('modal').classList.toggle('err', !!o.danger);
+  const facts = o.facts || [];
   $('modalFacts').replaceChildren(...facts.map(([k, v]) => {
     const s = document.createElement('span');
     s.append(k + ' ', Object.assign(document.createElement('b'), { textContent: v }));
     return s;
   }));
   $('modalFacts').classList.toggle('hidden', !facts.length);
-  const changes = up.changes || [];
+  const changes = o.changes || [];
   $('modalChangeList').replaceChildren(...changes.map((c) => Object.assign(document.createElement('li'), { textContent: c })));
   $('modalChanges').classList.toggle('hidden', !changes.length);
+  $('modalYes').textContent = o.ok || 'ตกลง';
+  $('modalNo').textContent = o.cancel || 'ยกเลิก';
+  $('modalYes').classList.toggle('warn', !!o.danger);
   $('modalOk').classList.add('hidden');
   $('modalAsk').classList.remove('hidden');
-  $('modalUpdate').focus();
+  $('modalYes').focus();
   return new Promise((resolve) => { askResolve = resolve; });
 }
 function answerAsk(yes) {
@@ -810,13 +810,34 @@ function answerAsk(yes) {
   askResolve = null;
   $('modalAsk').classList.add('hidden');
   if (!yes) {
+    askKeepOpen = false;
     $('modal').classList.add('hidden');
     if (modalQueue.length) showModal(...modalQueue.shift());
   }
   r(yes);
 }
-$('modalUpdate').onclick = () => answerAsk(true);
-$('modalCancel').onclick = () => answerAsk(false);
+$('modalYes').onclick = () => { const keep = askKeepOpen; answerAsk(true); if (!keep) $('modal').classList.add('hidden'); askKeepOpen = false; };
+$('modalNo').onclick = () => answerAsk(false);
+let askKeepOpen = false; // the update question stays on screen and turns into the progress view
+
+// "ตรวจพบเวอร์ชันใหม่": version, size, date and what is new; true on Update, false on Cancel.
+async function askAppUpdate(up) {
+  const current = await invoke('app_version');
+  const facts = [];
+  if (up.size) facts.push(['ขนาด', `${mb(up.size)} MB`]);
+  if (up.published) {
+    const d = new Date(up.published + 'T00:00:00');
+    facts.push(['ออกเมื่อ', isNaN(d) ? up.published : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })]);
+  }
+  const active = activeJobs();
+  if (active) facts.push(['คิวที่โหลดอยู่', `${active} รายการ (จะรอให้เสร็จก่อน)`]);
+  askKeepOpen = true;
+  return askModal({
+    title: 'ตรวจพบเวอร์ชันใหม่', icon: '↻', ok: 'Update', cancel: 'Cancel', facts, changes: up.changes || [],
+    text: 'BossKung Downloader มีเวอร์ชันใหม่ให้อัปเดต กด Update เพื่อดาวน์โหลดและติดตั้ง โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ',
+    detail: `v${current} → v${up.version}`,
+  });
+}
 
 async function applyAppUpdate(up) {
   const current = await invoke('app_version');
@@ -865,7 +886,7 @@ function showModal(title, text, detail, isError) {
   $('modalDetail').textContent = detail || '';
   $('modalDetail').classList.toggle('hidden', !detail);
   $('modalIcon').textContent = isError ? '!' : '✓';
-  $('modalIcon').classList.remove('up');
+  $('modalIcon').classList.remove('up', 'info');
   $('modalOk').classList.remove('hidden');
   $('modalAsk').classList.add('hidden');
   $('modalFacts').classList.add('hidden');
@@ -1085,7 +1106,8 @@ $('historyClose').onclick = () => $('history').classList.add('hidden');
 $('history').addEventListener('click', (e) => { if (e.target === $('history')) $('history').classList.add('hidden'); });
 $('historySearch').addEventListener('input', renderHistory);
 $('historyClear').onclick = async () => {
-  if (!confirm('ล้างประวัติการโหลดทั้งหมด? (ไฟล์ที่โหลดไว้จะไม่ถูกลบ)')) return;
+  const yes = await askModal({ title: 'ล้างประวัติการโหลดทั้งหมด?', text: 'รายการประวัติทั้งหมดจะหายไป ส่วนไฟล์ที่โหลดไว้ในเครื่องจะไม่ถูกลบ', icon: '!', ok: 'ล้างทั้งหมด', danger: true });
+  if (!yes) return;
   await invoke('history_clear');
   historyItems = [];
   renderHistory();
@@ -1208,7 +1230,15 @@ listen('tauri://drag-drop', (e) => {
 $('stemStart').onclick = async () => {
   if (!stem.src) return;
   const miss = await invoke('stems_missing', { mode: stem.mode }).catch(() => 0);
-  if (miss > 0 && !confirm(`ต้องโหลดโมเดลแยกเสียงประมาณ ${Math.round(miss / 1048576)} MB (ครั้งเดียว)\nโหลดและเริ่มแยกเสียงเลยไหม?`)) return;
+  if (miss > 0) {
+    const yes = await askModal({
+      title: 'ต้องโหลดโมเดลแยกเสียงก่อน', icon: '⬇', ok: 'โหลดและเริ่มแยกเสียง',
+      text: 'ใช้แยกเสียงแบบนี้ครั้งแรก ต้องโหลดโมเดลก่อน โหลดครั้งเดียว ครั้งต่อไปใช้ได้ทันที',
+      detail: `ประมาณ ${Math.round(miss / 1048576)} MB`,
+      facts: [['แยกเป็น', STEM_SIZES[stem.mode]], ['ใช้การ์ดจอช่วย', 'อัตโนมัติ']],
+    });
+    if (!yes) return;
+  }
   const req = {
     source: stem.src.value, mode: stem.mode, format: $('stemFormat').value,
     dir: state.settings.save_dir, title: stem.src.link ? '' : stem.src.title,
@@ -1272,6 +1302,11 @@ function setStemState(j, ev) {
     case 'done':
       j.folder = ev.folder;
       status.textContent = 'เสร็จแล้ว · ' + (ev.folder || '');
+      // a link job shows the URL until now: use the song name from its folder
+      if (ev.folder) {
+        const name = ev.folder.split(/[\\/]/).pop().replace(/\s*\(แยกเสียง\)(\s*\(\d+\))?$/, '');
+        if (name) { j.title = name; el.querySelector('.job-title').textContent = name; }
+      }
       buildMixer(j, ev.files || []);
       break;
     case 'error': status.textContent = ev.message || 'แยกเสียงไม่สำเร็จ'; break;
@@ -1291,71 +1326,183 @@ $('stemClearDone').onclick = () => {
   stemEmpty();
 };
 
-// ---------- ตัวมิกซ์: play the parts together, each with mute / solo / volume ----------
+// ---------- timeline: every part as a waveform lane, played together; volume / mute / solo each ----------
 const fileSrc = (p) => (window.__TAURI__ && window.__TAURI__.core.convertFileSrc ? window.__TAURI__.core.convertFileSrc(p) : p);
+const STEM_COLORS = { vocals: '#ff6b6b', no_vocals: '#7c9cff', drums: '#ffb84d', bass: '#7c9cff', guitar: '#5fd38d', piano: '#c58cff', other: '#4fd1d9' };
+const fmtClock = (s) => fmtTime(s || 0) || '0:00';
+
 function buildMixer(j, files) {
   const box = j.el.querySelector('.mixer');
-  const parts = box.querySelector('.mix-parts');
-  parts.innerHTML = '';
+  const heads = box.querySelector('.mx-heads');
+  const lanes = box.querySelector('.mx-lanes');
+  stopMix(j);
+  heads.innerHTML = '';
+  lanes.querySelectorAll('.mx-wave').forEach((c) => c.remove());
   j.audios = [];
+  j.solo = null;
   if (!files.length) return;
   for (const f of files) {
+    const color = STEM_COLORS[f.name] || '#ff7a45';
     const a = new Audio();
     a.preload = 'auto';
     a.src = fileSrc(f.path);
-    const row = document.createElement('div');
-    row.className = 'mix-part';
-    row.innerHTML = '<button class="ghost mute" title="เปิด/ปิดส่วนนี้">🔊</button><span class="name"></span>' +
-      '<input type="range" min="0" max="100" value="100" aria-label="ระดับเสียง"><button class="ghost small solo" title="ฟังส่วนนี้อย่างเดียว">เดี่ยว</button>';
-    row.querySelector('.name').textContent = f.label;
-    const part = { a, row, on: true, vol: 1 };
-    row.querySelector('.mute').onclick = () => { part.on = !part.on; j.solo = null; mixApply(j); };
-    row.querySelector('.solo').onclick = () => { j.solo = j.solo === part ? null : part; mixApply(j); };
-    row.querySelector('input').oninput = (e) => { part.vol = e.target.value / 100; mixApply(j); };
-    parts.appendChild(row);
+    const head = document.createElement('div');
+    head.className = 'mx-track';
+    head.style.setProperty('--c', color);
+    head.innerHTML = '<div class="mx-row"><span class="name"></span><button class="m" title="ปิดเสียงส่วนนี้ (Mute)">M</button><button class="s" title="ฟังส่วนนี้อย่างเดียว (Solo)">S</button></div>' +
+      '<div class="mx-row"><input type="range" min="0" max="100" value="100" aria-label="ระดับเสียง"><span class="pct">100%</span></div>';
+    head.querySelector('.name').textContent = f.label;
+    const wave = document.createElement('canvas');
+    wave.className = 'mx-wave loading';
+    wave.style.setProperty('--c', color);
+    lanes.insertBefore(wave, lanes.querySelector('.mx-dim'));
+    const part = { a, f, head, wave, color, on: true, vol: 1, peaks: null };
+    head.querySelector('.m').onclick = () => { part.on = !part.on; if (j.solo === part) j.solo = null; mixApply(j); };
+    head.querySelector('.s').onclick = () => { j.solo = j.solo === part ? null : part; mixApply(j); };
+    head.querySelector('input').oninput = (e) => { part.vol = e.target.value / 100; mixApply(j); };
+    heads.appendChild(head);
     j.audios.push(part);
+    invoke('stem_peaks', { path: f.path }).then((p) => { part.peaks = p; wave.classList.remove('loading'); drawWave(part); }).catch(() => wave.classList.remove('loading'));
   }
   const master = j.audios[0].a;
-  const playBtn = box.querySelector('.mix-play');
-  const seek = box.querySelector('.mix-seek');
-  const time = box.querySelector('.mix-time');
-  playBtn.onclick = () => {
+  const playBtn = box.querySelector('.mx-play');
+  const dur = () => (isFinite(master.duration) ? master.duration : 0);
+  const seekTo = (t) => { t = Math.max(0, Math.min(dur(), t)); j.audios.forEach((p) => (p.a.currentTime = t)); drawHead(j); };
+  j.toggle = () => {
     if (master.paused) {
       stemJobsStopOthers(j);
-      const t = master.currentTime;
+      const t = master.currentTime >= dur() - 0.05 ? 0 : master.currentTime;
       j.audios.forEach((p) => { p.a.currentTime = t; p.a.play().catch(() => {}); });
     } else j.audios.forEach((p) => p.a.pause());
   };
-  seek.oninput = () => {
-    if (!master.duration) return;
-    const t = (seek.value / 1000) * master.duration;
-    j.audios.forEach((p) => (p.a.currentTime = t));
+  playBtn.onclick = j.toggle;
+  // click or drag on the lanes to move the playhead
+  lanes.onpointerdown = (e) => {
+    const r = lanes.getBoundingClientRect();
+    const go = (x) => seekTo(((x - r.left) / r.width) * dur());
+    go(e.clientX);
+    lanes.setPointerCapture(e.pointerId);
+    lanes.onpointermove = (m) => go(m.clientX);
+    lanes.onpointerup = () => { lanes.onpointermove = null; };
   };
+  box.querySelector('.mx-reset').onclick = () => {
+    j.solo = null;
+    j.audios.forEach((p) => { p.on = true; p.vol = 1; p.head.querySelector('input').value = 100; });
+    mixApply(j);
+  };
+  const dl = box.querySelector('.mx-download');
+  box.querySelector('.mx-format').value = localStorage.getItem('mixFormat') || 'mp3';
+  box.querySelector('.mx-format').onchange = (e) => localStorage.setItem('mixFormat', e.target.value);
+  dl.onclick = async () => {
+    const parts = j.audios.map((p) => ({ path: p.f.path, gain: audibleGain(j, p) }));
+    if (!parts.some((p) => p.gain > 0)) return showModal('ยังไม่มีเสียงให้ดาวน์โหลด', 'ทุกส่วนถูกปิดเสียงอยู่ เปิดอย่างน้อย 1 ส่วนก่อน', '', true);
+    dl.disabled = true;
+    dl.textContent = 'กำลังรวมเสียง…';
+    try {
+      const path = await invoke('stems_mix', { req: { parts, dir: j.folder, format: box.querySelector('.mx-format').value } });
+      const used = j.audios.filter((p) => audibleGain(j, p) > 0).map((p) => `${p.f.label} ${Math.round(audibleGain(j, p) * 100)}%`).join(' · ');
+      showModal('บันทึกเสียงที่มิกซ์แล้ว', used, path);
+    } catch (e) {
+      showModal('ดาวน์โหลดเสียงที่มิกซ์ไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
+    } finally {
+      dl.disabled = false;
+      dl.textContent = '⬇ ดาวน์โหลดเสียงที่มิกซ์';
+    }
+  };
+  master.addEventListener('loadedmetadata', () => { box.querySelector('.mx-dur').textContent = fmtClock(dur()); drawRuler(j); drawHead(j); });
   master.addEventListener('timeupdate', () => {
-    if (master.duration) seek.value = Math.round((master.currentTime / master.duration) * 1000);
-    time.textContent = `${fmtTime(master.currentTime)} / ${fmtTime(master.duration || 0)}`;
     // keep the others on the master's clock
     j.audios.slice(1).forEach((p) => { if (!master.paused && Math.abs(p.a.currentTime - master.currentTime) > 0.08) p.a.currentTime = master.currentTime; });
   });
-  master.addEventListener('play', () => (playBtn.textContent = '⏸ หยุด'));
-  master.addEventListener('pause', () => (playBtn.textContent = '▶ เล่น'));
+  master.addEventListener('play', () => {
+    playBtn.textContent = '❚❚';
+    const tick = () => { drawHead(j); if (!master.paused) j.raf = requestAnimationFrame(tick); };
+    tick();
+  });
+  master.addEventListener('pause', () => { playBtn.textContent = '▶'; drawHead(j); });
   master.addEventListener('ended', () => j.audios.forEach((p) => p.a.pause()));
-  mixApply(j);
+  j.ro = new ResizeObserver(() => { j.audios.forEach(drawWave); drawRuler(j); });
+  j.ro.observe(lanes);
   box.classList.remove('hidden');
+  mixApply(j);
+  drawHead(j);
 }
+
+const audibleGain = (j, p) => (j.solo ? (j.solo === p ? p.vol : 0) : p.on ? p.vol : 0);
 function mixApply(j) {
   for (const p of j.audios) {
-    const audible = j.solo ? j.solo === p : p.on;
-    p.a.volume = audible ? p.vol : 0;
-    p.row.classList.toggle('off', !audible);
-    p.row.classList.toggle('solo-on', j.solo === p);
-    p.row.querySelector('.mute').textContent = audible ? '🔊' : '🔇';
+    const g = audibleGain(j, p);
+    p.a.volume = g;
+    p.head.classList.toggle('off', g === 0);
+    p.head.querySelector('.m').classList.toggle('on-m', !p.on);
+    p.head.querySelector('.s').classList.toggle('on-s', j.solo === p);
+    p.head.querySelector('.pct').textContent = Math.round(p.vol * 100) + '%';
+    drawWave(p, g);
   }
 }
-function stopMix(j) { (j.audios || []).forEach((p) => { p.a.pause(); p.a.src = ''; }); }
+
+// mirrored bars, as tall as the part is loud, faded by its volume
+function drawWave(p, gain) {
+  const c = p.wave;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (!w || !p.peaks) return;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  const level = gain == null ? (p.a.volume ?? 1) : gain;
+  const bar = 2, gap = 1, n = Math.floor(w / (bar + gap));
+  const max = Math.max(0.05, ...p.peaks);
+  g.fillStyle = level === 0 ? '#555b66' : p.color;
+  g.globalAlpha = level === 0 ? 0.5 : 0.35 + 0.65 * level;
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor((i / n) * p.peaks.length), b = Math.max(a + 1, Math.floor(((i + 1) / n) * p.peaks.length));
+    let v = 0;
+    for (let k = a; k < b; k++) v = Math.max(v, p.peaks[k]);
+    const bh = Math.max(1.5, (v / max) * (h - 8) * (level === 0 ? 1 : Math.max(0.25, level)));
+    g.fillRect(i * (bar + gap), (h - bh) / 2, bar, bh);
+  }
+}
+function drawRuler(j) {
+  const ruler = j.el.querySelector('.mx-ruler');
+  const d = j.audios[0] && j.audios[0].a.duration;
+  ruler.innerHTML = '';
+  if (!isFinite(d) || !d) return;
+  const want = Math.max(2, Math.floor(ruler.clientWidth / 70));
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => d / s <= want) || 600;
+  for (let t = 0; t <= d; t += step) {
+    const s = document.createElement('span');
+    s.style.left = (t / d) * 100 + '%';
+    s.textContent = fmtClock(t);
+    ruler.appendChild(s);
+  }
+}
+function drawHead(j) {
+  const m = j.audios[0] && j.audios[0].a;
+  if (!m) return;
+  const pct = isFinite(m.duration) && m.duration ? (m.currentTime / m.duration) * 100 : 0;
+  j.el.querySelector('.mx-line').style.left = pct + '%';
+  j.el.querySelector('.mx-dim').style.left = pct + '%';
+  j.el.querySelector('.mx-cur').textContent = fmtClock(m.currentTime);
+}
+function stopMix(j) {
+  (j.audios || []).forEach((p) => { p.a.pause(); p.a.removeAttribute('src'); p.a.load(); });
+  if (j.ro) j.ro.disconnect();
+  if (j.raf) cancelAnimationFrame(j.raf);
+}
 function stemJobsStopOthers(j) {
   for (const o of state.stemJobs.values()) if (o !== j) (o.audios || []).forEach((p) => p.a.pause());
 }
+// Space = play / pause the timeline you used last (on the แยกเสียง page, not while typing)
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || $('pageStems').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) return;
+  if (!$('modal').classList.contains('hidden')) return;
+  const jobs = [...state.stemJobs.values()].filter((x) => x.toggle);
+  const playing = jobs.find((x) => !x.audios[0].a.paused);
+  const j = playing || jobs[0];
+  if (j) { e.preventDefault(); j.toggle(); }
+});
 
 listen('job', (e) => onJobEvent(e.payload));
 loadSettings();
@@ -1370,6 +1517,19 @@ function devStub() {
   const upHandlers = [];
   const depsHandlers = [];
   const stemHandlers = [];
+  // preview: 20 s tones in place of real stems, so the timeline can play
+  const demoTones = [];
+  const demoTone = (i) => {
+    if (demoTones[i]) return demoTones[i];
+    const rate = 8000, n = rate * 20, buf = new DataView(new ArrayBuffer(44 + n * 2));
+    const str = (o, s) => [...s].forEach((c, k) => buf.setUint8(o + k, c.charCodeAt(0)));
+    str(0, 'RIFF'); buf.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); buf.setUint32(16, 16, true); buf.setUint16(20, 1, true);
+    buf.setUint16(22, 1, true); buf.setUint32(24, rate, true); buf.setUint32(28, rate * 2, true); buf.setUint16(32, 2, true); buf.setUint16(34, 16, true);
+    str(36, 'data'); buf.setUint32(40, n * 2, true);
+    const f = [220, 110, 55, 330, 440, 660][i % 6];
+    for (let k = 0; k < n; k++) buf.setInt16(44 + k * 2, Math.sin((2 * Math.PI * f * k) / rate) * 3000 * (0.5 + 0.5 * Math.sin(k / rate)), true);
+    return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+  };
   let stemNext = 1;
   let stemPack = /stems=ready/.test(location.search);
   let stubFixed = false;
@@ -1446,6 +1606,8 @@ function devStub() {
         }
         if (cmd === 'open_song_search') { window.__songSearch = args; return; }
         // preview: แยกเสียง - first use downloads the pack, then a fake split with a working mixer
+        if (cmd === 'stem_peaks') { await new Promise((r) => setTimeout(r, 400)); const k = demoTones.indexOf(args.path); return Array.from({ length: 1200 }, (_, i) => Math.abs(Math.sin(i / (9 + k * 4))) * (0.3 + 0.7 * Math.abs(Math.sin(i / 160 + k)))); }
+        if (cmd === 'stems_mix') { await new Promise((r) => setTimeout(r, 900)); window.__mix = args.req; return args.req.dir + '\\มิกซ์.' + args.req.format; }
         if (cmd === 'stems_missing') return stemPack ? 0 : args.mode === 'six' ? 150 << 20 : 200 << 20;
         if (cmd === 'pick_audio_file') return 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
         if (cmd === 'stems_cancel') { stopped.add('s' + args.id); return; }
@@ -1463,7 +1625,7 @@ function devStub() {
             for (const s of steps) { if (stopped.has('s' + id)) return fireS({ state: 'cancelled' }); fireS(s); await new Promise((r) => setTimeout(r, 300)); }
             stemPack = true;
             const folder = args.req.dir + '\\เพลงตัวอย่าง (แยกเสียง)';
-            fireS({ state: 'done', percent: 100, folder, files: files.map(([name, label]) => ({ name, label, path: 'demo-' + name + '.wav' })) });
+            fireS({ state: 'done', percent: 100, folder, files: files.map(([name, label], i) => ({ name, label, path: demoTone(i) })) });
           }, 0);
           return id;
         }

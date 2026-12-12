@@ -224,6 +224,22 @@ fn stems_missing(mode: stems::Mode) -> u64 {
     stems::missing_bytes(mode)
 }
 
+/// Loudness outline of one separated part, for the timeline.
+#[tauri::command]
+async fn stem_peaks(path: String, state: State<'_, AppState>) -> Result<Vec<f32>, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || stems::peaks(&tools, std::path::Path::new(&path), 1200))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Saves the parts mixed at the volumes set on the timeline; returns the new file.
+#[tauri::command]
+async fn stems_mix(req: stems::MixRequest, state: State<'_, AppState>) -> Result<String, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || stems::mix(&tools, &req)).await.map_err(|e| e.to_string())?
+}
+
 /// File picker for songs to separate.
 #[tauri::command]
 async fn pick_audio_file(app: tauri::AppHandle) -> Option<String> {
@@ -330,6 +346,8 @@ fn main() {
             stems_cancel,
             stems_missing,
             pick_audio_file,
+            stem_peaks,
+            stems_mix,
             history_remove,
             history_clear,
             pick_folder,

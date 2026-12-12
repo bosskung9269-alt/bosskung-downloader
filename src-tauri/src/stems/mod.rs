@@ -580,6 +580,96 @@ fn fetch_audio(tools: &Tools, url: &str, dir: &Path, report: &dyn Fn(Progress), 
     }
 }
 
+// ---------- timeline + mix export ----------
+
+/// Loudness outline of a stem for the timeline: `buckets` peak values in 0..1.
+pub fn peaks(tools: &Tools, file: &Path, buckets: usize) -> Result<Vec<f32>, String> {
+    let out = ffmpeg(tools)?
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(last_error(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let samples: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    Ok(bucket_peaks(&samples, buckets))
+}
+
+pub fn bucket_peaks(samples: &[f32], buckets: usize) -> Vec<f32> {
+    if samples.is_empty() || buckets == 0 {
+        return vec![];
+    }
+    let n = buckets.min(samples.len());
+    (0..n)
+        .map(|i| {
+            let a = i * samples.len() / n;
+            let b = ((i + 1) * samples.len() / n).max(a + 1);
+            samples[a..b].iter().fold(0f32, |m, x| m.max(x.abs())).min(1.0)
+        })
+        .collect()
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct MixPart {
+    pub path: String,
+    /// 0 = silent, 1 = as separated
+    pub gain: f32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct MixRequest {
+    pub parts: Vec<MixPart>,
+    /// the job's "(แยกเสียง)" folder; the mix is saved next to the parts
+    pub dir: String,
+    /// "wav" or "mp3"
+    pub format: String,
+}
+
+/// FFmpeg filter that scales each input and adds them up (no auto level change, so all parts
+/// at 100% gives back the original song).
+pub fn mix_filter(gains: &[f32]) -> String {
+    let mut f = String::new();
+    for (i, g) in gains.iter().enumerate() {
+        f += &format!("[{i}:a]volume={g:.3}[a{i}];");
+    }
+    for i in 0..gains.len() {
+        f += &format!("[a{i}]");
+    }
+    f + &format!("amix=inputs={}:normalize=0:duration=longest[out]", gains.len())
+}
+
+/// Saves the parts mixed with the chosen volumes as one file; returns its path.
+pub fn mix(tools: &Tools, req: &MixRequest) -> Result<String, String> {
+    let parts: Vec<&MixPart> = req.parts.iter().filter(|p| p.gain > 0.001).collect();
+    if parts.is_empty() {
+        return Err("ปิดเสียงทุกส่วนอยู่ — เปิดอย่างน้อย 1 ส่วนก่อนดาวน์โหลด".into());
+    }
+    let mp3 = req.format == "mp3";
+    let dir = Path::new(&req.dir);
+    let ext = if mp3 { "mp3" } else { "wav" };
+    let out = (1..).map(|i| dir.join(if i == 1 { format!("มิกซ์.{ext}") } else { format!("มิกซ์ ({i}).{ext}") })).find(|p| !p.exists()).unwrap();
+    let mut c = ffmpeg(tools)?;
+    c.args(["-v", "error", "-y"]);
+    for p in &parts {
+        c.arg("-i").arg(&p.path);
+    }
+    let gains: Vec<f32> = parts.iter().map(|p| p.gain.min(2.0)).collect();
+    c.args(["-filter_complex", &mix_filter(&gains), "-map", "[out]"]);
+    if mp3 {
+        c.args(["-c:a", "libmp3lame", "-b:a", "320k"]);
+    } else {
+        c.args(["-c:a", "pcm_f32le"]);
+    }
+    let r = c.arg(&out).output().map_err(|e| e.to_string())?;
+    if !r.status.success() {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("รวมเสียงไม่สำเร็จ: {}", last_error(&String::from_utf8_lossy(&r.stderr))));
+    }
+    Ok(out.to_string_lossy().into_owned())
+}
+
 fn safe_file_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let t = t.trim().trim_end_matches('.').trim().to_string();
@@ -598,6 +688,17 @@ fn unique_dir(parent: &Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_peaks_and_mix_filter() {
+        assert_eq!(bucket_peaks(&[0.1, -0.5, 0.2, 0.3], 2), vec![0.5, 0.3]);
+        assert_eq!(bucket_peaks(&[0.2, 2.0], 5), vec![0.2, 1.0], "never more buckets than samples, capped at 1");
+        assert!(bucket_peaks(&[], 10).is_empty());
+        assert_eq!(
+            mix_filter(&[1.0, 0.5]),
+            "[0:a]volume=1.000[a0];[1:a]volume=0.500[a1];[a0][a1]amix=inputs=2:normalize=0:duration=longest[out]"
+        );
+    }
 
     #[test]
     fn modes_cover_every_source_once() {
@@ -638,7 +739,16 @@ mod tests {
             println!("{} ({}) {} bytes", f.label, f.path, len);
             assert!(f.path.ends_with(".mp3") && len > 10_000);
         }
-        assert!(p.folder.unwrap().ends_with("(แยกเสียง)"));
+        let folder = p.folder.unwrap();
+        assert!(folder.ends_with("(แยกเสียง)"));
+        // timeline outline + "ดาวน์โหลดเสียงที่มิกซ์" (vocals at 30%)
+        let pk = peaks(&tools, Path::new(&p.files[0].path), 1200).unwrap();
+        assert_eq!(pk.len(), 1200);
+        assert!(pk.iter().any(|v| *v > 0.1));
+        let parts = vec![MixPart { path: p.files[0].path.clone(), gain: 0.3 }, MixPart { path: p.files[1].path.clone(), gain: 1.0 }];
+        let out = mix(&tools, &MixRequest { parts, dir: folder.clone(), format: "mp3".into() }).unwrap();
+        println!("mix: {out} {} bytes", std::fs::metadata(&out).unwrap().len());
+        assert!(out.ends_with("มิกซ์.mp3") && std::fs::metadata(&out).unwrap().len() > 1_000_000);
     }
 
     /// BK_STEMS=<audio file> cargo test live_stems -- --ignored --nocapture

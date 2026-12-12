@@ -275,12 +275,23 @@
         </div>
       </div>
       <div class="mixer hidden">
-        <div class="mix-bar">
-          <button class="ghost small mix-play">▶ เล่น</button>
-          <input class="mix-seek" type="range" min="0" max="1000" value="0" aria-label="ตำแหน่ง">
-          <span class="mix-time muted">0:00</span>
+        <div class="mx-top">
+          <button class="mx-play" title="เล่น / หยุด (Space)" aria-label="เล่น">▶</button>
+          <span class="mx-time"><b class="mx-cur">0:00</b><span class="muted"> / <span class="mx-dur">0:00</span></span></span>
+          <span class="mx-hint muted">คลิกบน timeline เพื่อข้ามไปช่วงนั้น · ปรับเสียงแต่ละส่วนได้</span>
+          <button class="ghost small mx-reset" title="ทุกส่วนกลับเป็น 100%">รีเซ็ตเสียง</button>
         </div>
-        <div class="mix-parts"></div>
+        <div class="mx">
+          <div class="mx-corner"></div>
+          <div class="mx-ruler"></div>
+          <div class="mx-heads"></div>
+          <div class="mx-lanes"><div class="mx-dim"></div><div class="mx-line"></div></div>
+        </div>
+        <div class="mx-export">
+          <span class="muted">ได้ยินแบบไหน ดาวน์โหลดออกมาแบบนั้น — รวมทุกส่วนตามระดับเสียงที่ตั้งไว้เป็นไฟล์เดียว</span>
+          <select class="mx-format" aria-label="ชนิดไฟล์"><option value="mp3">MP3</option><option value="wav">WAV</option></select>
+          <button class="primary mx-download">⬇ ดาวน์โหลดเสียงที่มิกซ์</button>
+        </div>
       </div>
     </div>
   </template>
@@ -382,8 +393,8 @@
         <span id="modalStep" class="muted"></span>
       </div>
       <div id="modalAsk" class="modal-acts hidden">
-        <button id="modalCancel" class="ghost">Cancel</button>
-        <button id="modalUpdate" class="primary">Update</button>
+        <button id="modalNo" class="ghost">ยกเลิก</button>
+        <button id="modalYes" class="primary">ตกลง</button>
       </div>
       <button id="modalOk" class="primary">ตกลง</button>
     </div>
