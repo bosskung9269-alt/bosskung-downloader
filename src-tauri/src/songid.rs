@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// AcoustID application key (acoustid.org/new-application). Empty = fingerprint lookup off.
-pub const ACOUSTID_KEY: &str = "iMrxV1iwUq";
+pub const ACOUSTID_KEY: &str = "trNsuVGCBI";
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct Song {
@@ -128,24 +128,60 @@ fn hidden(c: &mut Command) -> &mut Command {
 }
 
 /// Fingerprints a local audio/video file (first 120 s) and looks it up.
+/// fpcalc reports the whole file's length, which is what AcoustID matches on.
 pub fn identify_file(tools: &Tools, file: &Path) -> Result<Option<Song>, String> {
+    let (duration, fp) = fingerprint(tools, file)?;
+    lookup(&fp, &[duration.round() as u64])
+}
+
+fn fingerprint(tools: &Tools, file: &Path) -> Result<(f64, String), String> {
     if ACOUSTID_KEY.is_empty() {
         return Err("ยังไม่ได้ตั้งค่าบริการค้นหาเพลง (AcoustID)".into());
     }
     let fpcalc = tools.fpcalc.as_ref().ok_or("ไม่พบ fpcalc — ไปที่ ☰ → ส่วนประกอบที่จำเป็น เพื่อดาวน์โหลด")?;
     let out = hidden(&mut Command::new(fpcalc)).args(["-json", "-length", "120"]).arg(file).output().map_err(|e| e.to_string())?;
-    let (duration, fp) = parse_fpcalc(&String::from_utf8_lossy(&out.stdout)).ok_or("อ่านเสียงจากไฟล์นี้ไม่ได้")?;
-    let resp = ureq::post("https://api.acoustid.org/v2/lookup")
-        .timeout(std::time::Duration::from_secs(20))
-        .send_form(&[
-            ("client", ACOUSTID_KEY),
-            ("duration", &(duration.round() as u64).to_string()),
-            ("fingerprint", &fp),
-            ("meta", "recordings releasegroups compress"),
-        ])
-        .map_err(|e| format!("ติดต่อบริการค้นหาเพลงไม่ได้: {e}"))?;
-    let v: Value = resp.into_json().map_err(|e| e.to_string())?;
-    Ok(parse_acoustid(&v))
+    parse_fpcalc(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "อ่านเสียงจากไฟล์นี้ไม่ได้".into())
+}
+
+/// AcoustID only matches recordings whose length is close to `duration`, so when the real
+/// song length is unknown the caller passes a few likely lengths; the first match wins.
+fn lookup(fp: &str, durations: &[u64]) -> Result<Option<Song>, String> {
+    for (i, d) in durations.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(350)); // AcoustID: max 3 requests/s
+        }
+        let resp = ureq::post("https://api.acoustid.org/v2/lookup")
+            .timeout(std::time::Duration::from_secs(20))
+            .send_form(&[
+                ("client", ACOUSTID_KEY),
+                ("duration", &d.to_string()),
+                ("fingerprint", fp),
+                ("meta", "recordings releasegroups compress"),
+            ])
+            .map_err(|e| format!("ติดต่อบริการค้นหาเพลงไม่ได้: {e}"))?;
+        let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+        if let Some(song) = parse_acoustid(&v) {
+            return Ok(Some(song));
+        }
+    }
+    Ok(None)
+}
+
+/// Lengths to try: the clip's own length when the sample starts at its beginning (a song / MV
+/// link), else the sample length and common song lengths.
+pub fn durations_to_try(clip: Option<f64>, start: f64, sample: f64) -> Vec<u64> {
+    match clip {
+        Some(c) if start < 1.0 && c > 0.0 => vec![c.round() as u64],
+        _ => {
+            let mut v = vec![sample.round() as u64];
+            for d in [210, 240, 180, 270, 300, 150] {
+                if !v.contains(&d) {
+                    v.push(d);
+                }
+            }
+            v
+        }
+    }
 }
 
 /// Downloads `section` (default: the first 2 minutes) of a link's audio to %TEMP% and identifies it.
@@ -160,7 +196,7 @@ pub fn identify_url(tools: &Tools, url: &str, section: Option<[f64; 2]>) -> Resu
     let mut c = ytdlp(tools);
     c.args(["--no-playlist", "--no-warnings", "-f", "bestaudio[ext=m4a]/bestaudio/best", "--download-sections"])
         .arg(format!("*{a}-{}", b.min(a + 180.0)))
-        .args(["-o", "clip.%(ext)s", "--print", "after_move:%(filepath)s", "-P"])
+        .args(["-o", "clip.%(ext)s", "--print", "after_move:BKDUR %(duration)s|%(filepath)s", "-P"])
         .arg(&dir);
     if let Some(d) = &tools.ffmpeg_dir {
         c.arg("--ffmpeg-location").arg(d);
@@ -168,10 +204,13 @@ pub fn identify_url(tools: &Tools, url: &str, section: Option<[f64; 2]>) -> Resu
     let out = c.arg("--").arg(url.trim()).output().map_err(|e| e.to_string())?;
     let result = if out.status.success() {
         let printed = String::from_utf8_lossy(&out.stdout);
-        let file = printed.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(PathBuf::from);
-        match file.filter(|f| f.is_file()) {
-            Some(f) => identify_file(tools, &f),
-            None => Err("โหลดเสียงตัวอย่างไม่สำเร็จ".into()),
+        let line = printed.lines().filter_map(|l| l.trim().strip_prefix("BKDUR ")).last().unwrap_or("");
+        let (clip, file) = line.split_once('|').unwrap_or(("", line));
+        let file = PathBuf::from(file.trim());
+        if file.is_file() {
+            fingerprint(tools, &file).and_then(|(sample, fp)| lookup(&fp, &durations_to_try(clip.trim().parse().ok(), a, sample)))
+        } else {
+            Err("โหลดเสียงตัวอย่างไม่สำเร็จ".into())
         }
     } else {
         Err(crate::progress::friendly_error(&last_error(&String::from_utf8_lossy(&out.stderr))))
@@ -205,6 +244,15 @@ mod tests {
         let song = identify_url(&tools, &url, section).unwrap();
         println!("{song:#?}");
         assert!(song.is_some(), "no match");
+    }
+
+    #[test]
+    fn tries_the_right_song_lengths() {
+        assert_eq!(durations_to_try(Some(212.6), 0.0, 120.0), vec![213]);
+        let v = durations_to_try(Some(900.0), 95.0, 60.2);
+        assert_eq!(v[0], 60);
+        assert!(v.contains(&240) && v.len() == 7);
+        assert_eq!(durations_to_try(None, 0.0, 180.0)[0], 180);
     }
 
     #[test]
