@@ -283,8 +283,15 @@ pub fn uninstall(dir: &Path, remove_settings: bool) -> Result<(), String> {
             fs::remove_file(&p).map_err(|e| thai_io(&e, rel))?;
         }
     }
+    // the voice separation pack the app downloads on first use (models\), only its known files
+    for f in ["onnxruntime.dll", "DirectML.dll", "htdemucs.onnx", "htdemucs_6s.onnx"] {
+        let p = dir.join("models").join(f);
+        let _ = fs::remove_file(&p);
+        let _ = fs::remove_file(p.with_file_name(format!("{f}.part")));
+    }
     // folders we created, only when empty
     let _ = fs::remove_dir(dir.join("bin"));
+    let _ = fs::remove_dir(dir.join("models"));
 
     let (desktop, start) = shortcut_paths();
     for lnk in [desktop, start].into_iter().flatten() {

@@ -23,6 +23,8 @@ pub struct Tools {
     pub ffmpeg_dir: Option<PathBuf>,
     /// bin/deno.exe: YouTube needs a JavaScript runtime to unlock its stream links
     pub deno: Option<PathBuf>,
+    /// bin/fpcalc.exe (Chromaprint): audio fingerprints for "which song is this?"
+    pub fpcalc: Option<PathBuf>,
 }
 
 /// Looks for bin/yt-dlp.exe and bin/ffmpeg.exe next to the app (installed),
@@ -45,10 +47,11 @@ pub fn find_tools(resource_dir: Option<PathBuf>) -> Tools {
         ytdlp: find("yt-dlp.exe").unwrap_or_else(|| PathBuf::from("yt-dlp")),
         ffmpeg_dir: find("ffmpeg.exe").and_then(|p| p.parent().map(Path::to_path_buf)),
         deno: find("deno.exe"),
+        fpcalc: find("fpcalc.exe"),
     }
 }
 
-fn ytdlp(tools: &Tools) -> Command {
+pub fn ytdlp(tools: &Tools) -> Command {
     let mut c = Command::new(&tools.ytdlp);
     // without --encoding, yt-dlp.exe writes to a pipe in the Windows code page and drops Thai
     // letters, so the file path it prints would point at a file that does not exist
@@ -67,7 +70,7 @@ fn ytdlp(tools: &Tools) -> Command {
     c
 }
 
-fn last_error(stderr: &str) -> String {
+pub fn last_error(stderr: &str) -> String {
     stderr
         .lines()
         .filter_map(|l| match parse_line(l) {

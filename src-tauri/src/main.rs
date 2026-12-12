@@ -4,8 +4,11 @@ mod deps;
 mod downloader;
 mod formats;
 mod history;
+mod presence;
 mod progress;
 mod settings;
+mod songid;
+mod stems;
 mod updater;
 
 use downloader::{Manager, Request, Tools};
@@ -17,6 +20,8 @@ use tauri_plugin_dialog::DialogExt;
 struct AppState {
     tools: Arc<RwLock<Tools>>,
     jobs: Manager,
+    presence: presence::Presence,
+    stems: stems::StemQueue,
 }
 
 #[derive(Serialize)]
@@ -176,6 +181,67 @@ fn register_toast_id() {
     }
 }
 
+/// "เพลงนี้คือเพลงอะไร?" for a link: fingerprints `section` (default first 2 minutes) of its audio.
+#[tauri::command]
+async fn identify_song(url: String, section: Option<[f64; 2]>, state: State<'_, AppState>) -> Result<Option<songid::Song>, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || songid::identify_url(&tools, &url, section))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The same for a file on this computer.
+#[tauri::command]
+async fn identify_file(path: String, state: State<'_, AppState>) -> Result<Option<songid::Song>, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || songid::identify_file(&tools, std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Opens a YouTube / Spotify search for a found song in the default browser.
+/// Only these two sites: the page never chooses the address itself.
+#[tauri::command]
+fn open_song_search(site: String, query: String) -> Result<(), String> {
+    let url = songid::search_url(&site, &query).ok_or("ไม่รู้จักเว็บนี้")?;
+    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// แยกเสียง: queue a song (link or file); progress comes as "stem-job" events.
+#[tauri::command]
+fn stems_start(req: stems::StemRequest, state: State<'_, AppState>) -> u64 {
+    state.stems.start(req)
+}
+
+#[tauri::command]
+fn stems_cancel(id: u64, state: State<'_, AppState>) {
+    state.stems.cancel(id)
+}
+
+/// Bytes the first separation in `mode` still has to download (models + runtime); 0 = ready.
+#[tauri::command]
+fn stems_missing(mode: stems::Mode) -> u64 {
+    stems::missing_bytes(mode)
+}
+
+/// File picker for songs to separate.
+#[tauri::command]
+async fn pick_audio_file(app: tauri::AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .set_title("เลือกไฟล์เพลง")
+        .add_filter("เพลงและวิดีโอ", &["mp3", "wav", "m4a", "flac", "ogg", "opus", "aac", "wma", "mp4", "mkv", "webm", "mov"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// The page sends what Discord should show; the presence thread rate-limits it.
+#[tauri::command]
+fn set_presence(status: presence::Status, state: State<'_, AppState>) {
+    state.presence.set(status);
+}
+
 #[tauri::command]
 fn history_list() -> Vec<history::Listed> {
     history::list()
@@ -236,7 +302,8 @@ fn main() {
             std::thread::spawn(register_toast_id);
             let tools = Arc::new(RwLock::new(downloader::find_tools(app.path().resource_dir().ok())));
             let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
-            app.manage(AppState { tools, jobs });
+            let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -255,6 +322,14 @@ fn main() {
             save_settings,
             fetch_playlist,
             history_list,
+            set_presence,
+            identify_song,
+            identify_file,
+            open_song_search,
+            stems_start,
+            stems_cancel,
+            stems_missing,
+            pick_audio_file,
             history_remove,
             history_clear,
             pick_folder,

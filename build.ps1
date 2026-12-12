@@ -31,6 +31,25 @@ if (-not (Test-Path $deno)) {
     Remove-Item -Recurse -Force $tmp
 }
 
+# fpcalc.exe: Chromaprint audio fingerprints ("which song is this?"); official release from github.com/acoustid/chromaprint
+# (no checksum file there: the SHA-256 comes from GitHub's release API "digest")
+$fpcalc = Join-Path $bin 'fpcalc.exe'
+if (-not (Test-Path $fpcalc)) {
+    Write-Host 'Downloading fpcalc.exe (official Chromaprint GitHub release)...'
+    $rel = Invoke-RestMethod 'https://api.github.com/repos/acoustid/chromaprint/releases/latest' -Headers @{ 'User-Agent' = 'bosskung-build' }
+    $asset = $rel.assets | Where-Object { $_.name -like 'chromaprint-fpcalc-*-windows-x86_64.zip' } | Select-Object -First 1
+    if (-not $asset) { throw 'no Windows fpcalc in the latest Chromaprint release' }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) 'bk-fpcalc'
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory $tmp | Out-Null
+    Invoke-WebRequest $asset.browser_download_url -OutFile "$tmp\fpcalc.zip"
+    $expected = ([regex]::Match([string]$asset.digest, '[0-9A-Fa-f]{64}')).Value
+    if (-not $expected -or (Get-FileHash "$tmp\fpcalc.zip" -Algorithm SHA256).Hash -ne $expected) { throw 'fpcalc.zip checksum mismatch' }
+    Expand-Archive "$tmp\fpcalc.zip" $tmp
+    Copy-Item (Get-ChildItem $tmp -Recurse -Filter fpcalc.exe | Select-Object -First 1).FullName $fpcalc
+    Remove-Item -Recurse -Force $tmp
+}
+
 # ffmpeg.exe / ffprobe.exe: copied from the ffmpeg on PATH
 foreach ($name in 'ffmpeg', 'ffprobe') {
     $dest = Join-Path $bin "$name.exe"

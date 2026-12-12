@@ -39,6 +39,8 @@ pub struct VideoInfo {
     /// for the cut-range timeline
     pub preview: Option<Preview>,
     pub storyboard: Option<Storyboard>,
+    /// the song the site names for this clip (YouTube "Music in this video")
+    pub music: Option<crate::songid::Song>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -371,6 +373,7 @@ pub fn parse_info(root: &Value) -> VideoInfo {
         upload_date: s(info, "upload_date").map(str::to_string),
         preview: preview(info),
         storyboard: storyboard(info),
+        music: crate::songid::from_metadata(info),
     }
 }
 

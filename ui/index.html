@@ -15,6 +15,10 @@
         <p class="sub">YouTube · TikTok · Facebook · Instagram · X และอีกกว่าพันเว็บ</p>
       </div>
     </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-page="download" role="tab">ดาวน์โหลด</button>
+      <button class="tab" data-page="stems" role="tab">แยกเสียง</button>
+    </nav>
     <div class="menu-wrap">
       <button id="menuBtn" class="menu-btn" aria-label="เมนู" aria-haspopup="true" aria-expanded="false">
         <span></span><span></span><span></span>
@@ -45,7 +49,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="pageDownload">
     <section class="card">
       <form id="urlForm" class="url-row">
         <input id="url" type="text" placeholder="วางลิงก์คลิปที่นี่ เช่น https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
@@ -72,6 +76,24 @@
       <div id="listNote" class="note-bar hidden">
         <span>คลิปนี้อยู่ใน Playlist</span>
         <button id="listOpen" class="link">โหลดทั้ง Playlist นี้ →</button>
+      </div>
+      <div class="song-row">
+        <button id="songBtn" class="ghost small">🎵 เพลงนี้คือเพลงอะไร?</button>
+        <button id="toStems" class="ghost small">🎚 แยกเสียงเพลงนี้</button>
+        <span id="songMsg" class="muted song-msg"></span>
+      </div>
+      <div id="songBox" class="song-box hidden">
+        <img id="songCover" alt="">
+        <div class="song-meta">
+          <b id="songTitle"></b>
+          <span id="songArtist"></span>
+          <small id="songMore" class="muted"></small>
+        </div>
+        <div class="song-acts">
+          <button id="songYt" class="ghost small">ค้นใน YouTube</button>
+          <button id="songSp" class="ghost small">ค้นใน Spotify</button>
+          <button id="songCopy" class="ghost small">คัดลอกชื่อ</button>
+        </div>
       </div>
 
       <h3>เลือกคุณภาพ</h3>
@@ -183,6 +205,86 @@
     </section>
   </main>
 
+  <main id="pageStems" class="hidden">
+    <section class="card">
+      <div id="stemDrop" class="drop">
+        <div class="drop-icon">🎧</div>
+        <b>ลากไฟล์เพลงหรือวิดีโอมาวางที่นี่</b>
+        <span class="muted">MP3 · WAV · M4A · FLAC · MP4 · MKV …</span>
+        <div class="drop-row">
+          <button id="stemPick" class="ghost">เลือกไฟล์…</button>
+          <span class="muted">หรือ</span>
+          <input id="stemUrl" type="text" placeholder="วางลิงก์ YouTube / TikTok / ฯลฯ" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div id="stemSource" class="note-bar hidden">
+        <span>🎵 <b id="stemSrcName"></b></span>
+        <button id="stemSrcClear" class="link">เปลี่ยน</button>
+      </div>
+
+      <h3>แยกเป็น</h3>
+      <div id="stemModes" class="modes">
+        <button class="q mode" data-mode="two"><span class="res">2 ส่วน</span><span class="note">เสียงร้อง · ดนตรี</span></button>
+        <button class="q mode" data-mode="four"><span class="res">4 ส่วน</span><span class="note">เสียงร้อง · กลอง · เบส · อื่น ๆ</span></button>
+        <button class="q mode" data-mode="six"><span class="res">6 ส่วน</span><span class="note">+ กีตาร์ · เปียโน</span></button>
+      </div>
+      <p class="hint muted">เครื่องดนตรีอื่น (ไวโอลิน แซกโซโฟน เครื่องดนตรีไทย ฯลฯ) จะรวมอยู่ใน "อื่น ๆ" · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดเพลงไปไหน</p>
+
+      <div class="save-row">
+        <div class="field grow">
+          <label>บันทึกที่</label>
+          <div class="folder">
+            <span id="stemDir" class="path"></span>
+            <button id="stemPickDir" class="ghost small">เปลี่ยน</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="stemFormat">ไฟล์</label>
+          <select id="stemFormat">
+            <option value="wav">WAV</option>
+            <option value="mp3">MP3</option>
+          </select>
+        </div>
+        <button id="stemStart" class="primary big" disabled>เริ่มแยกเสียง</button>
+      </div>
+      <p id="stemNote" class="hint muted"></p>
+    </section>
+
+    <section class="card">
+      <div class="queue-head">
+        <h3>รายการแยกเสียง</h3>
+        <button id="stemClearDone" class="ghost small">ล้างรายการที่เสร็จ</button>
+      </div>
+      <div id="stemQueue" class="queue"><p class="empty muted">ยังไม่มีรายการ — เลือกเพลงด้านบนเพื่อเริ่ม</p></div>
+    </section>
+  </main>
+
+  <template id="stemTpl">
+    <div class="job stem-job">
+      <div class="stem-head">
+        <div class="job-body">
+          <div class="job-title"></div>
+          <div class="job-sub muted"></div>
+          <div class="bar"><div class="fill"></div></div>
+          <div class="job-status"></div>
+        </div>
+        <div class="job-actions">
+          <button class="ghost small act-open hidden">เปิดโฟลเดอร์</button>
+          <button class="ghost small danger act-cancel">ยกเลิก</button>
+          <button class="ghost small act-remove hidden" title="ลบออกจากรายการ">✕</button>
+        </div>
+      </div>
+      <div class="mixer hidden">
+        <div class="mix-bar">
+          <button class="ghost small mix-play">▶ เล่น</button>
+          <input class="mix-seek" type="range" min="0" max="1000" value="0" aria-label="ตำแหน่ง">
+          <span class="mix-time muted">0:00</span>
+        </div>
+        <div class="mix-parts"></div>
+      </div>
+    </div>
+  </template>
+
   <template id="jobTpl">
     <div class="job">
       <img class="job-thumb" alt="">
@@ -239,6 +341,14 @@
       <div class="set-row">
         <div><b>แจ้งเตือนเมื่อโหลดเสร็จ</b><small>แจ้งที่มุมขวาล่าง ตอนหน้าต่างโปรแกรมไม่ได้อยู่ด้านหน้า</small></div>
         <label class="switch only"><input type="checkbox" id="setNotify"><span class="knob"></span></label>
+      </div>
+      <div class="set-row">
+        <div><b>แสดงสถานะใน Discord</b><small>ขึ้นในโปรไฟล์ว่ากำลังโหลดอะไร (ต้องเปิดแอป Discord ไว้)</small></div>
+        <label class="switch only"><input type="checkbox" id="setDiscord"><span class="knob"></span></label>
+      </div>
+      <div class="set-row">
+        <div><b>ซ่อนชื่อคลิปใน Discord</b><small>แสดงแค่ "กำลังโหลด 2 ไฟล์"</small></div>
+        <label class="switch only"><input type="checkbox" id="setDiscordHide"><span class="knob"></span></label>
       </div>
     </div>
   </div>

@@ -21,3 +21,36 @@ FFmpeg (bin\ffmpeg.exe, bin\ffprobe.exe)
 Deno (bin\deno.exe)
   https://github.com/denoland/deno
   License: MIT. Copyright the Deno authors.
+
+Chromaprint fpcalc (bin\fpcalc.exe) - audio fingerprints for "เพลงนี้คือเพลงอะไร?"
+  https://github.com/acoustid/chromaprint
+  License: GNU Lesser General Public License v2.1 (the fpcalc build also includes
+  FFmpeg libraries under the LGPL). Full license text:
+  https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+  Source code: https://github.com/acoustid/chromaprint/releases (the release this
+  binary came from). BossKung Downloader only runs fpcalc as a separate program.
+  Song lookups use the AcoustID web service (https://acoustid.org) and MusicBrainz
+  data (https://musicbrainz.org, CC0); cover pictures come from the Cover Art Archive.
+
+The voice separation ("แยกเสียง") pack is downloaded on first use into the "models"
+folder; it is not part of the installer:
+
+Demucs v4 - htdemucs, htdemucs_6s models (models\htdemucs.onnx, models\htdemucs_6s.onnx)
+  https://github.com/facebookresearch/demucs
+  License: MIT. Copyright (c) Meta Platforms, Inc. and affiliates.
+  Converted to ONNX with the spectrogram moved outside the model, following
+  https://github.com/sevagh/demucs.onnx (MIT, Copyright (c) Sevag Hanssian).
+
+ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
+  https://github.com/microsoft/onnxruntime
+  License: MIT. Copyright (c) Microsoft Corporation.
+  Its third-party notices: https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt
+
+DirectML 1.15.4 (models\DirectML.dll)
+  https://github.com/microsoft/DirectML
+  License: Microsoft Software License Terms for DirectML (redistributable with
+  applications that run on Windows): https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License
+
+Rust libraries built into BossKung Downloader itself (each under MIT and/or Apache-2.0):
+  tauri, serde, ureq, zip, sha2, discord-rich-presence, ort, realfft, rustfft, hound, and their
+  dependencies - see each crate's page on https://crates.io for its license text.

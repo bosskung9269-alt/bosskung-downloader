@@ -119,8 +119,70 @@ function renderInfo(info) {
   $('seenNote').classList.toggle('hidden', !seen);
   if (seen) $('seenText').textContent = `⚠ เคยโหลดคลิปนี้แล้วเมื่อ ${fmtDate(seen.date)}${seen.what ? ' · ' + seen.what : ''}`;
   $('listNote').classList.toggle('hidden', !state.playlistUrl);
+  songReset();
   $('infoCard').classList.remove('hidden');
 }
+
+// ---------- "เพลงนี้คือเพลงอะไร?" ----------
+// 1) the song the site names (YouTube "Music in this video") - instant;
+// 2) otherwise an audio fingerprint of the chosen range (cut range, or the first 2 minutes).
+let songSeq = 0;
+let songFound = null;
+function songReset() {
+  songSeq++;
+  songFound = null;
+  $('songBox').classList.add('hidden');
+  $('songBtn').disabled = false;
+  $('songMsg').textContent = '';
+  $('songMsg').classList.remove('err');
+}
+function showSong(s) {
+  songFound = s;
+  $('songCover').src = s.cover || '';
+  $('songCover').style.display = s.cover ? '' : 'none';
+  $('songCover').onerror = () => ($('songCover').style.display = 'none');
+  $('songTitle').textContent = s.title;
+  $('songArtist').textContent = s.artist;
+  $('songMore').textContent = [s.album, s.year,
+    s.source === 'metadata' ? 'ข้อมูลจากเว็บต้นทาง' : `จับคู่จากเสียง ${s.score != null ? s.score + '%' : ''}`.trim()]
+    .filter(Boolean).join(' · ');
+  $('songBox').classList.remove('hidden');
+  $('songMsg').textContent = '';
+}
+async function findSong() {
+  const info = state.info;
+  if (!info) return;
+  if (info.music) return showSong(info.music);
+  let section = null;
+  try { section = cutRange(); } catch (e) { section = null; }
+  const seq = ++songSeq;
+  $('songBtn').disabled = true;
+  $('songMsg').classList.remove('err');
+  $('songMsg').textContent = section
+    ? `กำลังฟังช่วง ${fmtTime(section[0])}–${fmtTime(section[1])}…`
+    : 'กำลังฟังเพลง 2 นาทีแรก… (ใช้ "ตัดเฉพาะช่วง" เพื่อเลือกท่อนฮุกได้)';
+  try {
+    const s = await invoke('identify_song', { url: info.url, section });
+    if (seq !== songSeq) return;
+    if (s) showSong(s);
+    else $('songMsg').textContent = 'ไม่พบเพลงนี้ในฐานข้อมูลฟรี — เพลงคัฟเวอร์ เพลงแสดงสด หรือเพลงที่ไม่ค่อยดังมักหาไม่เจอ ลองเลือกช่วงท่อนฮุกแล้วค้นอีกครั้ง';
+  } catch (e) {
+    if (seq !== songSeq) return;
+    $('songMsg').textContent = String(e);
+    $('songMsg').classList.add('err');
+  } finally {
+    if (seq === songSeq) $('songBtn').disabled = false;
+  }
+}
+const songText = () => songFound ? `${songFound.artist ? songFound.artist + ' - ' : ''}${songFound.title}` : '';
+$('songBtn').onclick = findSong;
+$('songYt').onclick = () => invoke('open_song_search', { site: 'youtube', query: songText() });
+$('songSp').onclick = () => invoke('open_song_search', { site: 'spotify', query: songText() });
+$('songCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText(songText()); $('songCopy').textContent = 'คัดลอกแล้ว ✓'; }
+  catch { $('songCopy').textContent = 'คัดลอกไม่ได้'; }
+  setTimeout(() => ($('songCopy').textContent = 'คัดลอกชื่อ'), 1500);
+};
 
 function fmtDate(secs) {
   return new Date(secs * 1000).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -471,6 +533,8 @@ async function loadSettings() {
   state.settings.concurrency = state.settings.concurrency || 2;
   state.settings.name_template = state.settings.name_template || 'title_quality';
   if (state.settings.notify == null) state.settings.notify = true;
+  if (state.settings.discord == null) state.settings.discord = true;
+  pushPresence();
   $('listDir').textContent = state.settings.save_dir;
   $('saveDir').textContent = state.settings.save_dir;
   $('saveDir').title = state.settings.save_dir;
@@ -553,6 +617,8 @@ function fillJobHead(j, info, what, audioFmt) {
   j.audioOnly = !!audioFmt;
   j.audioFmt = audioFmt;
   j.cut = / · ตัด /.test(what);
+  j.title = info.title;
+  j.platform = info.platform;
   j.el.querySelector('.job-title').textContent = info.title;
   j.el.querySelector('.job-sub').textContent = `${info.platform} · ${what}`;
   const img = j.el.querySelector('.job-thumb');
@@ -610,7 +676,38 @@ function setJobState(j, ev) {
 function onJobEvent(ev) {
   let j = state.jobs.get(ev.id);
   if (!j) { addJob(ev.id, null, ''); j = state.jobs.get(ev.id); }
+  j.state = ev.state;
+  if (ev.state === 'downloading' && ev.percent != null) j.percent = ev.percent;
   setJobState(j, ev);
+  pushPresence();
+}
+
+// ---------- Discord Rich Presence ----------
+// The Rust side rate-limits (Discord allows an update every 15 s) and stays quiet without Discord.
+let busySince = null;
+function pushPresence() {
+  const s = state.settings;
+  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : [])];
+  const running = all.filter((j) => (j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
+  const waiting = all.filter((j) => j.state === 'queued').length;
+  let details = 'ว่างอยู่', line = '';
+  if (running.length) {
+    busySince = busySince || Math.floor(Date.now() / 1000);
+    const first = running[0];
+    const stems = running.every((j) => j.stems);
+    if (running.length === 1 && !s.discord_hide_title && first.title) {
+      details = (first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
+    } else {
+      details = stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
+    }
+    const pct = first.state === 'processing' && !first.stems ? 'กำลังจัดการไฟล์' : first.percent != null ? Math.floor(first.percent) + '%' : '';
+    line = [pct, running.length === 1 && !s.discord_hide_title ? first.platform : '', waiting ? `รออีก ${waiting}` : ''].filter(Boolean).join(' · ');
+  } else {
+    busySince = null;
+  }
+  invoke('set_presence', {
+    status: { enabled: s.discord !== false, details, state: line, since: busySince },
+  }).catch(() => {});
 }
 
 // ---------- yt-dlp status / update ----------
@@ -957,6 +1054,9 @@ function openSettings() {
   $('setParallel').value = String(s.concurrency || 2);
   $('setName').value = s.name_template || 'title_quality';
   $('setNotify').checked = s.notify !== false;
+  $('setDiscord').checked = s.discord !== false;
+  $('setDiscordHide').checked = !!s.discord_hide_title;
+  $('setDiscordHide').disabled = !$('setDiscord').checked;
   $('setNameExample').textContent = NAME_EXAMPLES[$('setName').value];
   $('settingsDlg').classList.remove('hidden');
 }
@@ -964,10 +1064,14 @@ function applySettings() {
   state.settings.concurrency = parseInt($('setParallel').value, 10);
   state.settings.name_template = $('setName').value;
   state.settings.notify = $('setNotify').checked;
+  state.settings.discord = $('setDiscord').checked;
+  state.settings.discord_hide_title = $('setDiscordHide').checked;
+  $('setDiscordHide').disabled = !$('setDiscord').checked;
   $('setNameExample').textContent = NAME_EXAMPLES[$('setName').value];
   saveSettings();
+  pushPresence();
 }
-['setParallel', 'setName', 'setNotify'].forEach((id) => ($(id).onchange = applySettings));
+['setParallel', 'setName', 'setNotify', 'setDiscord', 'setDiscordHide'].forEach((id) => ($(id).onchange = applySettings));
 $('settingsBtn').onclick = () => { closeMenu(); openSettings(); };
 $('settingsClose').onclick = () => $('settingsDlg').classList.add('hidden');
 $('settingsDlg').addEventListener('click', (e) => { if (e.target === $('settingsDlg')) $('settingsDlg').classList.add('hidden'); });
@@ -976,6 +1080,233 @@ document.addEventListener('keydown', (e) => {
   $('history').classList.add('hidden');
   $('settingsDlg').classList.add('hidden');
 });
+
+// ---------- แท็บ ----------
+function showPage(page) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.page === page));
+  $('pageDownload').classList.toggle('hidden', page !== 'download');
+  $('pageStems').classList.toggle('hidden', page !== 'stems');
+  if (page === 'stems') { $('stemDir').textContent = state.settings.save_dir || ''; stemRefresh(); }
+  else pv.pause && pv.pause();
+}
+document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => showPage(t.dataset.page)));
+
+// ---------- แยกเสียง ----------
+state.stemJobs = new Map();
+const stem = {
+  src: null, // { value: path or link, title, link: bool }
+  mode: localStorage.getItem('stemMode') || 'two',
+};
+$('stemFormat').value = localStorage.getItem('stemFormat') || 'wav';
+const STEM_SIZES = { two: 'เสียงร้อง + ดนตรี', four: '4 ส่วน', six: '6 ส่วน' };
+const fileName = (p) => p.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+
+function stemSetSource(src) {
+  stem.src = src;
+  $('stemSource').classList.toggle('hidden', !src);
+  $('stemDrop').classList.toggle('hidden', !!src);
+  if (src) $('stemSrcName').textContent = src.title || src.value;
+  stemRefresh();
+}
+async function stemRefresh() {
+  document.querySelectorAll('#stemModes .mode').forEach((b) => b.classList.toggle('sel', b.dataset.mode === stem.mode));
+  $('stemStart').disabled = !stem.src;
+  try {
+    const miss = await invoke('stems_missing', { mode: stem.mode });
+    $('stemNote').textContent = miss > 0
+      ? `ครั้งแรกต้องโหลดโมเดลแยกเสียง ~${Math.round(miss / 1048576)} MB (ครั้งเดียว ใช้ได้ตลอด)`
+      : 'ใช้การ์ดจอช่วยแยกเสียงอัตโนมัติ (ถ้ามี) ไม่มีก็ใช้ CPU ได้ แต่ช้ากว่า';
+  } catch { $('stemNote').textContent = ''; }
+}
+document.querySelectorAll('#stemModes .mode').forEach((b) => (b.onclick = () => {
+  stem.mode = b.dataset.mode;
+  localStorage.setItem('stemMode', stem.mode);
+  stemRefresh();
+}));
+$('stemFormat').onchange = () => localStorage.setItem('stemFormat', $('stemFormat').value);
+$('stemPick').onclick = async () => {
+  const p = await invoke('pick_audio_file');
+  if (p) stemSetSource({ value: p, title: fileName(p), link: false });
+};
+$('stemUrl').addEventListener('keydown', (e) => {
+  const u = $('stemUrl').value.trim();
+  if (e.key === 'Enter' && /^https?:\/\//.test(u)) { stemSetSource({ value: u, title: u, link: true }); $('stemUrl').value = ''; }
+});
+$('stemUrl').addEventListener('paste', () => setTimeout(() => {
+  const u = $('stemUrl').value.trim();
+  if (/^https?:\/\//.test(u)) { stemSetSource({ value: u, title: u, link: true }); $('stemUrl').value = ''; }
+}, 0));
+$('stemSrcClear').onclick = () => stemSetSource(null);
+$('stemPickDir').onclick = async () => { await pickDir(); $('stemDir').textContent = state.settings.save_dir; };
+$('toStems').onclick = () => {
+  if (!state.info) return;
+  stemSetSource({ value: state.info.url, title: state.info.title, link: true });
+  showPage('stems');
+};
+
+// files dropped on the window (Tauri gives real paths): go to แยกเสียง
+const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
+listen('tauri://drag-enter', () => $('stemDrop').classList.add('over'));
+listen('tauri://drag-leave', () => $('stemDrop').classList.remove('over'));
+listen('tauri://drag-drop', (e) => {
+  $('stemDrop').classList.remove('over');
+  const p = ((e.payload && e.payload.paths) || []).find((x) => AUDIO_EXT.test(x));
+  if (!p) return;
+  showPage('stems');
+  stemSetSource({ value: p, title: fileName(p), link: false });
+});
+
+$('stemStart').onclick = async () => {
+  if (!stem.src) return;
+  const miss = await invoke('stems_missing', { mode: stem.mode }).catch(() => 0);
+  if (miss > 0 && !confirm(`ต้องโหลดโมเดลแยกเสียงประมาณ ${Math.round(miss / 1048576)} MB (ครั้งเดียว)\nโหลดและเริ่มแยกเสียงเลยไหม?`)) return;
+  const req = {
+    source: stem.src.value, mode: stem.mode, format: $('stemFormat').value,
+    dir: state.settings.save_dir, title: stem.src.link ? '' : stem.src.title,
+  };
+  const id = await invoke('stems_start', { req });
+  addStemJob(id, stem.src, stem.mode, req.format);
+  stemSetSource(null);
+};
+
+function addStemJob(id, src, mode, format) {
+  let j = state.stemJobs.get(id);
+  if (!j) {
+    const el = $('stemTpl').content.firstElementChild.cloneNode(true);
+    j = { el, stems: true, state: 'queued', audios: [] };
+    el.querySelector('.act-cancel').onclick = () => invoke('stems_cancel', { id }).then(() => setStemState(j, { state: 'cancelled' }));
+    el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.folder || state.settings.save_dir });
+    el.querySelector('.act-remove').onclick = () => { stopMix(j); el.remove(); state.stemJobs.delete(id); stemEmpty(); };
+    state.stemJobs.set(id, j);
+    $('stemQueue').prepend(el);
+    setStemState(j, { state: 'queued' });
+  }
+  if (src) {
+    j.title = src.title;
+    j.el.querySelector('.job-title').textContent = src.title;
+    j.el.querySelector('.job-sub').textContent = `${STEM_SIZES[mode]} · ${format.toUpperCase()}${src.link ? ' · จากลิงก์' : ''}`;
+  }
+  stemEmpty();
+  return j;
+}
+function stemEmpty() {
+  const e = $('stemQueue').querySelector('.empty');
+  if (e) e.classList.toggle('hidden', state.stemJobs.size > 0);
+}
+
+function setStemState(j, ev) {
+  if (j.state === 'cancelled' && ev.state !== 'cancelled') return;
+  j.state = ev.state;
+  if (ev.percent != null) j.percent = ev.percent;
+  const el = j.el;
+  el.className = 'job stem-job ' + (ev.state === 'separating' || ev.state === 'pack' || ev.state === 'fetching' ? 'downloading' : ev.state === 'decoding' || ev.state === 'writing' ? 'processing' : ev.state);
+  const running = !['done', 'error', 'cancelled'].includes(ev.state);
+  el.querySelector('.act-cancel').classList.toggle('hidden', !running);
+  el.querySelector('.act-open').classList.toggle('hidden', ev.state !== 'done');
+  el.querySelector('.act-remove').classList.toggle('hidden', running);
+  const pct = ev.percent != null ? Math.floor(ev.percent) + '%' : '';
+  const status = el.querySelector('.job-status');
+  const fill = el.querySelector('.fill');
+  fill.style.width = (ev.percent != null ? ev.percent : ev.state === 'done' ? 100 : 0) + '%';
+  switch (ev.state) {
+    case 'queued': status.textContent = 'รอคิว… (แยกเสียงทีละเพลง)'; break;
+    case 'pack': status.textContent = `กำลังโหลดโมเดลแยกเสียง (ครั้งแรก) ${pct}`; break;
+    case 'fetching': status.textContent = `กำลังโหลดเพลงจากลิงก์ ${pct}`; break;
+    case 'decoding': status.textContent = 'กำลังอ่านไฟล์เพลง…'; fill.style.width = '100%'; break;
+    case 'separating': {
+      const dev = ev.device === 'Gpu' ? 'ใช้การ์ดจอ' : ev.device === 'Cpu' ? 'ใช้ CPU' : '';
+      const eta = ev.eta != null && ev.percent < 100 ? 'เหลือ ' + fmtTime(ev.eta) : '';
+      status.textContent = ['กำลังแยกเสียง', pct, dev, eta].filter(Boolean).join(' · ');
+      break;
+    }
+    case 'writing': status.textContent = 'กำลังแปลงเป็น MP3…'; fill.style.width = '100%'; break;
+    case 'done':
+      j.folder = ev.folder;
+      status.textContent = 'เสร็จแล้ว · ' + (ev.folder || '');
+      buildMixer(j, ev.files || []);
+      break;
+    case 'error': status.textContent = ev.message || 'แยกเสียงไม่สำเร็จ'; break;
+    case 'cancelled': status.textContent = 'ยกเลิกแล้ว'; break;
+  }
+}
+listen('stem-job', (e) => {
+  const ev = e.payload;
+  const j = state.stemJobs.get(ev.id) || addStemJob(ev.id, null);
+  setStemState(j, ev);
+  pushPresence();
+});
+$('stemClearDone').onclick = () => {
+  for (const [id, j] of state.stemJobs) {
+    if (['done', 'error', 'cancelled'].includes(j.state)) { stopMix(j); j.el.remove(); state.stemJobs.delete(id); }
+  }
+  stemEmpty();
+};
+
+// ---------- ตัวมิกซ์: play the parts together, each with mute / solo / volume ----------
+const fileSrc = (p) => (window.__TAURI__ && window.__TAURI__.core.convertFileSrc ? window.__TAURI__.core.convertFileSrc(p) : p);
+function buildMixer(j, files) {
+  const box = j.el.querySelector('.mixer');
+  const parts = box.querySelector('.mix-parts');
+  parts.innerHTML = '';
+  j.audios = [];
+  if (!files.length) return;
+  for (const f of files) {
+    const a = new Audio();
+    a.preload = 'auto';
+    a.src = fileSrc(f.path);
+    const row = document.createElement('div');
+    row.className = 'mix-part';
+    row.innerHTML = '<button class="ghost mute" title="เปิด/ปิดส่วนนี้">🔊</button><span class="name"></span>' +
+      '<input type="range" min="0" max="100" value="100" aria-label="ระดับเสียง"><button class="ghost small solo" title="ฟังส่วนนี้อย่างเดียว">เดี่ยว</button>';
+    row.querySelector('.name').textContent = f.label;
+    const part = { a, row, on: true, vol: 1 };
+    row.querySelector('.mute').onclick = () => { part.on = !part.on; j.solo = null; mixApply(j); };
+    row.querySelector('.solo').onclick = () => { j.solo = j.solo === part ? null : part; mixApply(j); };
+    row.querySelector('input').oninput = (e) => { part.vol = e.target.value / 100; mixApply(j); };
+    parts.appendChild(row);
+    j.audios.push(part);
+  }
+  const master = j.audios[0].a;
+  const playBtn = box.querySelector('.mix-play');
+  const seek = box.querySelector('.mix-seek');
+  const time = box.querySelector('.mix-time');
+  playBtn.onclick = () => {
+    if (master.paused) {
+      stemJobsStopOthers(j);
+      const t = master.currentTime;
+      j.audios.forEach((p) => { p.a.currentTime = t; p.a.play().catch(() => {}); });
+    } else j.audios.forEach((p) => p.a.pause());
+  };
+  seek.oninput = () => {
+    if (!master.duration) return;
+    const t = (seek.value / 1000) * master.duration;
+    j.audios.forEach((p) => (p.a.currentTime = t));
+  };
+  master.addEventListener('timeupdate', () => {
+    if (master.duration) seek.value = Math.round((master.currentTime / master.duration) * 1000);
+    time.textContent = `${fmtTime(master.currentTime)} / ${fmtTime(master.duration || 0)}`;
+    // keep the others on the master's clock
+    j.audios.slice(1).forEach((p) => { if (!master.paused && Math.abs(p.a.currentTime - master.currentTime) > 0.08) p.a.currentTime = master.currentTime; });
+  });
+  master.addEventListener('play', () => (playBtn.textContent = '⏸ หยุด'));
+  master.addEventListener('pause', () => (playBtn.textContent = '▶ เล่น'));
+  master.addEventListener('ended', () => j.audios.forEach((p) => p.a.pause()));
+  mixApply(j);
+  box.classList.remove('hidden');
+}
+function mixApply(j) {
+  for (const p of j.audios) {
+    const audible = j.solo ? j.solo === p : p.on;
+    p.a.volume = audible ? p.vol : 0;
+    p.row.classList.toggle('off', !audible);
+    p.row.classList.toggle('solo-on', j.solo === p);
+    p.row.querySelector('.mute').textContent = audible ? '🔊' : '🔇';
+  }
+}
+function stopMix(j) { (j.audios || []).forEach((p) => { p.a.pause(); p.a.src = ''; }); }
+function stemJobsStopOthers(j) {
+  for (const o of state.stemJobs.values()) if (o !== j) (o.audios || []).forEach((p) => p.a.pause());
+}
 
 listen('job', (e) => onJobEvent(e.payload));
 loadSettings();
@@ -989,6 +1320,9 @@ function devStub() {
   const handlers = [];
   const upHandlers = [];
   const depsHandlers = [];
+  const stemHandlers = [];
+  let stemNext = 1;
+  let stemPack = /stems=ready/.test(location.search);
   let stubFixed = false;
   let next = 1;
   const stopped = new Set();
@@ -1045,7 +1379,7 @@ function devStub() {
           if (!/^https?:/.test(args.url)) throw 'กรุณาวางลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://';
           if (/playlist\?list=/.test(args.url)) return { kind: 'playlist', list: samplePlaylist };
           return {
-            kind: 'video', info: sample,
+            kind: 'video', info: /mv/.test(args.url) ? { ...sample, url: args.url, music: { title: 'ทางของฝุ่น', artist: 'Atom ชนกันต์', album: null, year: '2019', cover: null, source: 'metadata', score: null } } : { ...sample, url: args.url },
             seen: /seen/.test(args.url) ? stubHistory[0] : null,
             playlist_url: /[?&]list=PL/.test(args.url) ? 'https://www.youtube.com/playlist?list=PLdemo' : null,
           };
@@ -1055,6 +1389,36 @@ function devStub() {
         if (cmd === 'history_remove') { stubHistory = stubHistory.filter((h) => h.file !== args.file); return; }
         if (cmd === 'history_clear') { stubHistory = []; return; }
         if (cmd === 'save_settings') { stubSettings = args.value; return; }
+        // preview: a link containing "mv" names its song; others are fingerprinted (found unless "nomatch")
+        if (cmd === 'identify_song') {
+          await new Promise((r) => setTimeout(r, 1500));
+          if (/nomatch/.test(args.url)) return null;
+          return { title: 'Blinding Lights', artist: 'The Weeknd', album: 'After Hours', year: null, cover: null, source: 'fingerprint', score: 94 };
+        }
+        if (cmd === 'open_song_search') { window.__songSearch = args; return; }
+        // preview: แยกเสียง - first use downloads the pack, then a fake split with a working mixer
+        if (cmd === 'stems_missing') return stemPack ? 0 : args.mode === 'six' ? 150 << 20 : 200 << 20;
+        if (cmd === 'pick_audio_file') return 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
+        if (cmd === 'stems_cancel') { stopped.add('s' + args.id); return; }
+        if (cmd === 'stems_start') {
+          const id = stemNext++;
+          const fireS = (p) => stemHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          const files = { two: [['vocals', 'เสียงร้อง'], ['no_vocals', 'ดนตรี (ไม่มีเสียงร้อง)']], four: [['vocals', 'เสียงร้อง'], ['drums', 'กลอง'], ['bass', 'เบส'], ['other', 'อื่น ๆ']], six: [['vocals', 'เสียงร้อง'], ['drums', 'กลอง'], ['bass', 'เบส'], ['guitar', 'กีตาร์'], ['piano', 'เปียโน'], ['other', 'อื่น ๆ']] }[args.req.mode];
+          setTimeout(async () => {
+            fireS({ state: 'queued' });
+            const steps = [];
+            if (!stemPack) for (let p = 0; p <= 100; p += 20) steps.push({ state: 'pack', percent: p });
+            if (/^http/.test(args.req.source)) for (let p = 0; p <= 100; p += 25) steps.push({ state: 'fetching', percent: p });
+            steps.push({ state: 'decoding' });
+            for (let p = 0; p <= 100; p += 12.5) steps.push({ state: 'separating', percent: p, device: 'Gpu', eta: Math.round((100 - p) / 6) });
+            for (const s of steps) { if (stopped.has('s' + id)) return fireS({ state: 'cancelled' }); fireS(s); await new Promise((r) => setTimeout(r, 300)); }
+            stemPack = true;
+            const folder = args.req.dir + '\\เพลงตัวอย่าง (แยกเสียง)';
+            fireS({ state: 'done', percent: 100, folder, files: files.map(([name, label]) => ({ name, label, path: 'demo-' + name + '.wav' })) });
+          }, 0);
+          return id;
+        }
+        if (cmd === 'set_presence') { window.__presence = args.status; return; } // preview: inspect what Discord would show
         if (cmd === 'get_settings') return { ...stubSettings };
         // preview: the startup check "finds" a newer version once, so the modal can be seen
         if (cmd === 'tool_status') return { ytdlp_version: stubVersion, ffmpeg: true, missing: /deps=missing/.test(location.search) && !stubFixed ? 2 : 0 };
@@ -1099,6 +1463,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : handlers).push(h); return () => {}; } },
   };
 }

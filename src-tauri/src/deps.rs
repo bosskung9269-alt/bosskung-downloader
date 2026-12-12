@@ -16,6 +16,8 @@ const FFMPEG_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-esse
 const FFMPEG_SUM: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
 const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 const DENO_SUM: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip.sha256sum";
+/// Chromaprint has no checksum file; GitHub's API lists each asset's SHA-256 ("digest").
+const CHROMAPRINT_API: &str = "https://api.github.com/repos/acoustid/chromaprint/releases/latest";
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Component {
@@ -67,11 +69,17 @@ pub fn status(tools: &Tools) -> Vec<Component> {
         .as_ref()
         .and_then(|d| first_line(d, "--version"))
         .map(|l| l.split_whitespace().nth(1).unwrap_or("").to_string());
+    let fpcalc = tools
+        .fpcalc
+        .as_ref()
+        .and_then(|p| first_line(p, "-version"))
+        .map(|l| l.split_whitespace().last().unwrap_or("").to_string());
     let webview = tauri::webview_version().ok();
     vec![
         Component { id: "ytdlp", name: "yt-dlp", desc: "ตัวโหลดวิดีโอจากเว็บต่าง ๆ", ok: ytdlp.is_some(), version: ytdlp, fixable: true, size: 18 << 20 },
         Component { id: "ffmpeg", name: "FFmpeg", desc: "รวมภาพกับเสียง แปลงเป็น MP3/WAV", ok: ffmpeg.is_some(), version: ffmpeg, fixable: true, size: 114 << 20 },
         Component { id: "deno", name: "Deno", desc: "จำเป็นสำหรับโหลดจาก YouTube", ok: deno.is_some(), version: deno, fixable: true, size: 43 << 20 },
+        Component { id: "fpcalc", name: "Chromaprint (fpcalc)", desc: "ลายนิ้วมือเสียง สำหรับค้นหาเพลง", ok: fpcalc.is_some(), version: fpcalc, fixable: true, size: 2 << 20 },
         Component { id: "webview2", name: "WebView2", desc: "ใช้แสดงหน้าจอโปรแกรม (มากับ Windows)", ok: webview.is_some(), version: webview, fixable: false, size: 0 },
     ]
 }
@@ -129,7 +137,7 @@ fn get_text(url: &str) -> Result<String, String> {
 }
 
 /// Downloads `url` to `dest` and returns its SHA-256 (hex).
-fn download(url: &str, dest: &Path, report: &dyn Fn(u64, u64)) -> Result<String, String> {
+pub fn download(url: &str, dest: &Path, report: &dyn Fn(u64, u64)) -> Result<String, String> {
     let resp = agent().get(url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => format!("เซิร์ฟเวอร์ตอบกลับ {code}"),
         _ => "เชื่อมต่อไม่ได้ — ตรวจสอบอินเทอร์เน็ต".into(),
@@ -186,16 +194,35 @@ fn extract(zip_path: &Path, wanted: &[(&str, &str)], bin: &Path) -> Result<(), S
     Ok(())
 }
 
+/// The Windows fpcalc zip of Chromaprint's latest release and its SHA-256, from GitHub's API.
+pub fn chromaprint_asset(release: &serde_json::Value) -> Option<(String, String)> {
+    release.get("assets")?.as_array()?.iter().find_map(|a| {
+        let name = a.get("name")?.as_str()?;
+        if !(name.starts_with("chromaprint-fpcalc-") && name.ends_with("-windows-x86_64.zip")) {
+            return None;
+        }
+        let url = a.get("browser_download_url")?.as_str()?.to_string();
+        let hash = find_sha256(a.get("digest")?.as_str()?)?;
+        Some((url, hash))
+    })
+}
+
 /// Downloads and installs one component into `bin`.
 pub fn install(id: &str, bin: &Path, progress: &dyn Fn(Progress)) -> Result<(), String> {
     std::fs::create_dir_all(bin).map_err(|e| format!("สร้างโฟลเดอร์ bin ไม่ได้: {e}"))?;
     let tmp_dir = std::env::temp_dir().join("bosskung-deps");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let say = |stage, done, total| progress(Progress { id: id.to_string(), stage, done, total });
+    let fp_asset;
     let (url, expected, file_name) = match id {
         "ytdlp" => (YTDLP_URL, sha256_for(&get_text(YTDLP_SUMS)?, "yt-dlp.exe"), "yt-dlp.exe"),
         "ffmpeg" => (FFMPEG_URL, find_sha256(&get_text(FFMPEG_SUM)?), "ffmpeg.zip"),
         "deno" => (DENO_URL, find_sha256(&get_text(DENO_SUM)?), "deno.zip"),
+        "fpcalc" => {
+            let rel: serde_json::Value = serde_json::from_str(&get_text(CHROMAPRINT_API)?).map_err(|e| e.to_string())?;
+            fp_asset = chromaprint_asset(&rel).ok_or("ไม่พบไฟล์ fpcalc สำหรับ Windows ในรุ่นล่าสุด")?;
+            (fp_asset.0.as_str(), Some(fp_asset.1.clone()), "fpcalc.zip")
+        }
         _ => return Err(format!("ไม่รู้จักส่วนประกอบ {id}")),
     };
     let expected = expected.ok_or("อ่านค่า checksum จากเว็บทางการไม่ได้")?;
@@ -210,6 +237,7 @@ pub fn install(id: &str, bin: &Path, progress: &dyn Fn(Progress)) -> Result<(), 
         match id {
             "ytdlp" => put(&mut std::fs::File::open(&tmp).map_err(|e| e.to_string())?, &bin.join("yt-dlp.exe")),
             "ffmpeg" => extract(&tmp, &[("/bin/ffmpeg.exe", "ffmpeg.exe"), ("/bin/ffprobe.exe", "ffprobe.exe")], bin),
+            "fpcalc" => extract(&tmp, &[("/fpcalc.exe", "fpcalc.exe")], bin),
             _ => extract(&tmp, &[("/deno.exe", "deno.exe")], bin),
         }
     });
@@ -235,6 +263,15 @@ mod tests {
     }
 
     #[test]
+    fn picks_chromaprint_asset() {
+        let rel = serde_json::json!({"assets": [
+            {"name": "chromaprint-fpcalc-1.6.2-linux-x86_64.tar.gz", "browser_download_url": "https://x/linux", "digest": format!("sha256:{H}")},
+            {"name": "chromaprint-fpcalc-1.6.2-windows-x86_64.zip", "browser_download_url": "https://x/win.zip", "digest": format!("sha256:{H}")}
+        ]});
+        assert_eq!(chromaprint_asset(&rel), Some(("https://x/win.zip".into(), H.into())));
+    }
+
+    #[test]
     fn ffmpeg_version_text() {
         assert_eq!(ffmpeg_version("ffmpeg version 9.1-essentials_build-www.gyan.dev Copyright (c) 2000-2026"), "9.1");
         assert_eq!(ffmpeg_version("ffmpeg version 2026-06-01-git-bf608f16fd-essentials_build-www.gyan.dev"), "2026-06-01");
@@ -246,7 +283,7 @@ mod tests {
     fn live_deps() {
         let bin = std::env::temp_dir().join("bk-deps-test");
         let _ = std::fs::remove_dir_all(&bin);
-        for id in ["ytdlp", "ffmpeg", "deno"] {
+        for id in ["ytdlp", "ffmpeg", "deno", "fpcalc"] {
             install(id, &bin, &|_| {}).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
         assert!(first_line(&bin.join("deno.exe"), "--version").unwrap().starts_with("deno "));

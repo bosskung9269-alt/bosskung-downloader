@@ -16,6 +16,10 @@ pub struct Settings {
     pub name_template: String,
     /// Windows notification when a download finishes while the window is in the background
     pub notify: bool,
+    /// Discord Rich Presence on/off
+    pub discord: bool,
+    /// Discord shows "กำลังโหลด 2 ไฟล์" instead of the clip's title
+    pub discord_hide_title: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +32,8 @@ impl Default for Settings {
             concurrency: 2,
             name_template: "title_quality".into(),
             notify: true,
+            discord: true,
+            discord_hide_title: false,
         }
     }
 }
