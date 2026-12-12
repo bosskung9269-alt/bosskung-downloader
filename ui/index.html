@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BossKung Downloader</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo">▼</div>
+      <div>
+        <h1>BossKung Downloader</h1>
+        <p class="sub">YouTube · TikTok · Facebook · Instagram · X และอีกกว่าพันเว็บ</p>
+      </div>
+    </div>
+    <div class="tools">
+      <span id="toolStatus" class="muted">กำลังตรวจตัวโหลด…</span>
+      <button id="updateBtn" class="ghost" title="อัปเดต yt-dlp ให้รองรับเว็บล่าสุด">อัปเดตตัวโหลด</button>
+      <button id="appUpdateBtn" class="ghost" title="ตรวจหาโปรแกรม BossKung Downloader เวอร์ชันใหม่">Check Update <span id="appVersion" class="ver"></span></button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <form id="urlForm" class="url-row">
+        <input id="url" type="text" placeholder="วางลิงก์คลิปที่นี่ เช่น https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
+        <button type="button" id="pasteBtn" class="ghost">วาง</button>
+        <button type="submit" id="fetchBtn" class="primary">ดึงข้อมูล</button>
+      </form>
+      <p id="fetchError" class="error hidden"></p>
+      <div id="loading" class="loading hidden"><span class="spinner"></span> กำลังดึงข้อมูลคลิป…</div>
+    </section>
+
+    <section id="infoCard" class="card hidden">
+      <div class="info">
+        <div class="thumb-wrap"><img id="thumb" alt=""></div>
+        <div class="meta">
+          <span id="platform" class="badge"></span>
+          <h2 id="title"></h2>
+          <p id="details" class="muted"></p>
+        </div>
+      </div>
+
+      <h3>เลือกคุณภาพ</h3>
+      <div id="qualities" class="qualities"></div>
+      <p class="hint muted">แสดงเฉพาะความละเอียดและเฟรมเรตที่คลิปนี้มีจริง (สูงสุด 60fps)</p>
+
+      <div class="save-row">
+        <div class="field grow">
+          <label>บันทึกที่</label>
+          <div class="folder">
+            <span id="saveDir" class="path"></span>
+            <button id="pickDir" class="ghost small">เปลี่ยน</button>
+            <button id="openDir" class="ghost small">เปิด</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="container">ไฟล์</label>
+          <select id="container">
+            <option value="mp4">MP4</option>
+            <option value="mkv">MKV</option>
+          </select>
+        </div>
+        <button id="downloadBtn" class="primary big">ดาวน์โหลด</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="queue-head">
+        <h3>รายการดาวน์โหลด</h3>
+        <button id="clearDone" class="ghost small">ล้างรายการที่เสร็จ</button>
+      </div>
+      <div id="queue" class="queue"><p class="empty muted">ยังไม่มีรายการ — วางลิงก์ด้านบนเพื่อเริ่ม</p></div>
+    </section>
+  </main>
+
+  <template id="jobTpl">
+    <div class="job">
+      <img class="job-thumb" alt="">
+      <div class="job-body">
+        <div class="job-title"></div>
+        <div class="job-sub muted"></div>
+        <div class="bar"><div class="fill"></div></div>
+        <div class="job-status"></div>
+      </div>
+      <div class="job-actions">
+        <button class="ghost small act-open hidden">เปิดไฟล์</button>
+        <button class="ghost small danger act-cancel">ยกเลิก</button>
+        <button class="ghost small act-remove hidden" title="ลบออกจากรายการ">✕</button>
+      </div>
+    </div>
+  </template>
+
+  <div id="modal" class="modal-back hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div id="modalIcon" class="modal-icon">✓</div>
+      <h2 id="modalTitle"></h2>
+      <p id="modalText" class="muted"></p>
+      <code id="modalDetail" class="modal-detail"></code>
+      <div id="modalProgress" class="modal-progress hidden">
+        <div class="modal-bar"><i id="modalBar"></i></div>
+        <span id="modalStep" class="muted"></span>
+      </div>
+      <button id="modalOk" class="primary">ตกลง</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

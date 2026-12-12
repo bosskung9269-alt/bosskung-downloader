@@ -1,0 +1,21 @@
+BossKung Downloader ships these programs unchanged in its "bin" folder.
+Each is the work of its own authors and keeps its own license.
+
+yt-dlp (bin\yt-dlp.exe)
+  https://github.com/yt-dlp/yt-dlp
+  License: The Unlicense (public domain). The Windows build bundles Python and
+  libraries under their own licenses, listed in the yt-dlp repository.
+
+FFmpeg (bin\ffmpeg.exe, bin\ffprobe.exe)
+  https://ffmpeg.org
+  Build: 2026-06-01-git-bf608f16fd "essentials" build by gyan.dev
+  (https://www.gyan.dev/ffmpeg/builds/)
+  License: GNU General Public License v3 (built with --enable-gpl --enable-version3).
+  Full license text: https://www.gnu.org/licenses/gpl-3.0.html
+  Source code: https://github.com/FFmpeg/FFmpeg (commit bf608f16fd) and the
+  build scripts/sources listed at https://www.gyan.dev/ffmpeg/builds/ .
+  BossKung Downloader only runs ffmpeg as a separate program; it is not linked into it.
+
+Deno (bin\deno.exe)
+  https://github.com/denoland/deno
+  License: MIT. Copyright the Deno authors.

@@ -1,0 +1,9 @@
+[package]
+name = "bk-packer"
+version = "1.0.0"
+edition = "2021"
+description = "Appends the compressed program files to the BossKung installer exe"
+
+[dependencies]
+tar = "0.4"
+zstd = { version = "0.13", features = ["zstdmt"] }

@@ -1,0 +1,123 @@
+﻿<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <title>BossKung Downloader Setup</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="win">
+    <aside class="hero" data-tauri-drag-region>
+      <div class="hero-bg"></div>
+      <div class="hero-in">
+        <img class="logo" src="logo.png" alt="" draggable="false">
+        <div class="name">BossKung</div>
+        <div class="name2">Downloader</div>
+        <div class="bar-accent"></div>
+        <p class="tag">วิดีโอสูงสุด 4K 60fps</p>
+        <p class="plats">YouTube · TikTok · Facebook<br>Instagram · X และอีกกว่าพันเว็บ</p>
+      </div>
+      <div class="ver" id="ver">v1.0.0</div>
+    </aside>
+
+    <main class="panel">
+      <header class="titlebar" data-tauri-drag-region>
+        <span class="tb-title" data-tauri-drag-region id="tbTitle">ติดตั้ง</span>
+        <div class="tb-btns">
+          <button class="tb" id="minBtn" title="ย่อ">
+            <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>
+          </button>
+          <button class="tb close" id="closeBtn" title="ปิด">
+            <svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- install: options -->
+      <section class="page" id="pInstall">
+        <span class="chip hidden" id="upgradeChip"></span>
+        <h1 id="installTitle">ติดตั้ง BossKung Downloader</h1>
+        <p class="lead">โหลดวิดีโอจากลิงก์ ได้ทุกความละเอียดและเฟรมเรตที่คลิปมี พร้อมแปลงเป็น MP3 ได้ในคลิกเดียว</p>
+
+        <label class="lbl">ตำแหน่งที่ติดตั้ง</label>
+        <div class="path">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span id="dir"></span>
+          <button class="ghost sm" id="pickBtn">เปลี่ยน</button>
+        </div>
+
+        <div class="opts">
+          <label class="sw"><input type="checkbox" id="optDesktop" checked><i></i><span>สร้างทางลัดบนเดสก์ท็อป</span></label>
+          <label class="sw"><input type="checkbox" id="optStart" checked><i></i><span>เพิ่มใน Start Menu</span></label>
+        </div>
+
+        <div class="warn hidden" id="runningWarn">
+          <span>BossKung Downloader กำลังเปิดอยู่ ต้องปิดก่อนจึงจะติดตั้งได้</span>
+          <button class="ghost sm" id="closeAppBtn">ปิดโปรแกรมแล้วติดตั้งต่อ</button>
+        </div>
+
+        <footer class="foot">
+          <span class="muted small" id="sizeNote"></span>
+          <button class="primary" id="installBtn">ติดตั้ง</button>
+        </footer>
+      </section>
+
+      <!-- install / uninstall: working -->
+      <section class="page hidden" id="pWork">
+        <h1 id="workTitle">กำลังติดตั้ง…</h1>
+        <p class="lead" id="workLead">อดใจรอสักครู่ ใช้เวลาไม่ถึงนาที</p>
+        <div class="big"><span id="pct">0</span><small>%</small></div>
+        <div class="prog" id="prog"><div class="prog-fill" id="progFill"></div></div>
+        <div class="file muted small" id="curFile">&nbsp;</div>
+        <ul class="steps" id="steps">
+          <li data-at="0">แตกไฟล์โปรแกรม</li>
+          <li data-at="94">สร้างตัวถอนการติดตั้ง</li>
+          <li data-at="96">สร้างทางลัด</li>
+          <li data-at="98">ลงทะเบียนใน Windows</li>
+        </ul>
+      </section>
+
+      <!-- done -->
+      <section class="page hidden center" id="pDone">
+        <div class="done-ico">
+          <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg>
+        </div>
+        <h1 id="doneTitle">ติดตั้งเสร็จแล้ว!</h1>
+        <p class="lead" id="doneLead">BossKung Downloader พร้อมใช้งาน</p>
+        <label class="sw center-sw" id="launchWrap"><input type="checkbox" id="optLaunch" checked><i></i><span>เปิด BossKung Downloader เลย</span></label>
+        <button class="primary wide" id="finishBtn">เสร็จสิ้น</button>
+      </section>
+
+      <!-- error -->
+      <section class="page hidden center" id="pError">
+        <div class="done-ico err"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M26 14v16M26 37v1"/></svg></div>
+        <h1>เกิดข้อผิดพลาด</h1>
+        <p class="lead" id="errText"></p>
+        <div class="row">
+          <button class="ghost" id="errClose">ปิด</button>
+          <button class="primary" id="errRetry">ลองใหม่</button>
+        </div>
+      </section>
+
+      <!-- uninstall: confirm -->
+      <section class="page hidden" id="pUninstall">
+        <h1>ถอนการติดตั้ง BossKung Downloader</h1>
+        <p class="lead">ไฟล์โปรแกรม ทางลัด และรายการใน Windows จะถูกลบออก<br><b>วิดีโอที่คุณโหลดไว้จะยังอยู่ครบ</b></p>
+        <label class="lbl">ติดตั้งอยู่ที่</label>
+        <div class="path">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span id="unDir"></span>
+        </div>
+        <div class="opts">
+          <label class="sw"><input type="checkbox" id="optSettings"><i></i><span>ลบการตั้งค่าที่บันทึกไว้ด้วย (โฟลเดอร์ปลายทาง ฯลฯ)</span></label>
+        </div>
+        <footer class="foot">
+          <button class="ghost" id="unCancel">ยกเลิก</button>
+          <button class="danger" id="unBtn">ถอนการติดตั้ง</button>
+        </footer>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+[package]
+name = "bosskung-setup"
+# keep in step with src-tauri/Cargo.toml: this is the version the installer installs
+version = "1.0.0"
+description = "BossKung Downloader Setup"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
+zstd = "0.13"
+winreg = "0.56"
+mslnk = "0.1"
+dirs = "6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
