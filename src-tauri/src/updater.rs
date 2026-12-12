@@ -141,6 +141,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// cargo test live_github -- --ignored : asks the real repo
+    #[test]
+    #[ignore]
+    fn live_github() {
+        assert_eq!(check(env!("CARGO_PKG_VERSION")).unwrap(), None);
+        let up = check("0.9.0").unwrap().expect("release v1.0.0 should be newer than 0.9.0");
+        println!("{up:?}");
+        assert!(up.url.ends_with("Setup.exe"));
+    }
+
     #[test]
     fn versions() {
         assert_eq!(parse_version("v1.2.3"), Some((1, 2, 3)));
