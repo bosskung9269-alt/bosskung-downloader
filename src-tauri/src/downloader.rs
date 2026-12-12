@@ -199,7 +199,8 @@ fn emit(app: &AppHandle, ev: JobEvent) {
 }
 
 impl Manager {
-    pub fn new(app: AppHandle, tools: Tools) -> Self {
+    /// 	ools is shared with the app so programs repaired from the menu are used by the next job.
+    pub fn new(app: AppHandle, tools: Arc<std::sync::RwLock<Tools>>) -> Self {
         let (tx, rx) = channel::<Job>();
         let cancelled = Arc::new(Mutex::new(HashSet::new()));
         let running = Arc::new(Mutex::new(HashMap::new()));
@@ -209,7 +210,8 @@ impl Manager {
                 if c2.lock().unwrap().contains(&job.id) {
                     continue;
                 }
-                let ev = run_job(&app2, &tools, &job, &c2, &r2);
+                let current = tools.read().unwrap().clone();
+                let ev = run_job(&app2, &current, &job, &c2, &r2);
                 emit(&app2, ev);
             }
         });

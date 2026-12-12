@@ -15,6 +15,8 @@ FFmpeg (bin\ffmpeg.exe, bin\ffprobe.exe)
   Source code: https://github.com/FFmpeg/FFmpeg (commit bf608f16fd) and the
   build scripts/sources listed at https://www.gyan.dev/ffmpeg/builds/ .
   BossKung Downloader only runs ffmpeg as a separate program; it is not linked into it.
+  When FFmpeg is re-downloaded from the app's "ส่วนประกอบที่จำเป็น" menu, the latest
+  "release essentials" build is fetched from gyan.dev instead (same license and sources page).
 
 Deno (bin\deno.exe)
   https://github.com/denoland/deno

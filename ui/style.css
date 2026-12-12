@@ -173,6 +173,31 @@ select {
 .modal-progress span { display: block; margin-top: 8px; font-size: 12.5px; text-align: center; }
 .modal-icon.up { font-size: 20px; }
 
+/* ส่วนประกอบที่จำเป็น */
+.deps-modal { width: min(520px, calc(100vw - 40px)); text-align: left; }
+.deps-head { display: flex; align-items: center; justify-content: space-between; }
+.deps-head h2 { margin: 0; }
+.deps-x { background: transparent; border: 0; color: var(--muted); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; min-width: 0 !important; }
+.deps-x:hover { background: var(--card2); color: var(--text); }
+.deps-sub { margin: 6px 0 14px !important; font-size: 12.5px; }
+.deps-list { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.deps-list li { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; padding: 10px 12px; }
+.deps-list li + li { border-top: 1px solid var(--line); }
+.deps-list .st { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.deps-list li.ok .st { background: rgba(54,195,122,.15); color: var(--ok); }
+.deps-list li.bad .st { background: rgba(255,90,90,.15); color: #ff7b7b; }
+.deps-list li.work .st { background: rgba(255,122,69,.15); color: var(--accent2); animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.deps-list .nm b { font-size: 13.5px; }
+.deps-list .nm small { display: block; color: var(--muted); font-size: 11.5px; }
+.deps-list .ver { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; }
+.deps-list li.bad .ver { color: #ff7b7b; }
+.deps-list .bar { grid-column: 2 / 4; height: 5px; border-radius: 99px; background: #23262e; overflow: hidden; }
+.deps-list .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
+.deps-note { font-size: 12px; min-height: 18px; margin: 0 0 12px !important; }
+.deps-note.err { color: #ff7b7b; }
+.deps-modal > .primary { width: 100%; }
+
 /* hamburger menu */
 .menu-wrap { position: relative; }
 .menu-btn {

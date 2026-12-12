@@ -25,6 +25,10 @@
           <span class="mi-icon">⟳</span>
           <span class="mi-text"><b>อัปเดตตัวโหลด</b><small id="toolStatus">กำลังตรวจตัวโหลด…</small></span>
         </button>
+        <button id="depsBtn" class="menu-item" role="menuitem">
+          <span class="mi-icon">⬇</span>
+          <span class="mi-text"><b>ส่วนประกอบที่จำเป็น</b><small id="depsSummary">ตรวจ / ดาวน์โหลด yt-dlp, FFmpeg, Deno</small></span>
+        </button>
         <button id="appUpdateBtn" class="menu-item" role="menuitem">
           <span class="mi-icon">↑</span>
           <span class="mi-text"><b>Check Update</b><small>BossKung Downloader <span id="appVersion"></span></small></span>
@@ -103,6 +107,19 @@
       </div>
     </div>
   </template>
+
+  <div id="deps" class="modal-back hidden">
+    <div class="modal deps-modal" role="dialog" aria-modal="true" aria-labelledby="depsTitle">
+      <div class="deps-head">
+        <h2 id="depsTitle">ส่วนประกอบที่จำเป็น</h2>
+        <button id="depsClose" class="deps-x" aria-label="ปิด">✕</button>
+      </div>
+      <p class="muted deps-sub">โปรแกรมเหล่านี้มากับตัวติดตั้งแล้ว ถ้ามีตัวไหนหายหรือเสีย กดปุ่มด้านล่างเพื่อโหลดจากเว็บทางการ</p>
+      <ul id="depsList" class="deps-list"></ul>
+      <p id="depsNote" class="deps-note muted"></p>
+      <button id="depsFix" class="primary">ดาวน์โหลดส่วนที่ขาด</button>
+    </div>
+  </div>
 
   <div id="modal" class="modal-back hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">

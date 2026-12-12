@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod deps;
 mod downloader;
 mod formats;
 mod progress;
@@ -8,11 +9,12 @@ mod updater;
 
 use downloader::{Manager, Request, Tools};
 use serde::Serialize;
+use std::sync::{Arc, RwLock};
 use tauri::{Emitter, Manager as _, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
-    tools: Tools,
+    tools: Arc<RwLock<Tools>>,
     jobs: Manager,
 }
 
@@ -20,11 +22,13 @@ struct AppState {
 struct ToolStatus {
     ytdlp_version: Option<String>,
     ffmpeg: bool,
+    /// components that are missing or do not run
+    missing: usize,
 }
 
 #[tauri::command]
 async fn fetch_info(url: String, state: State<'_, AppState>) -> Result<formats::VideoInfo, String> {
-    let tools = state.tools.clone();
+    let tools = state.tools.read().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || downloader::fetch_info(&tools, &url))
         .await
         .map_err(|e| e.to_string())?
@@ -42,10 +46,11 @@ fn cancel_download(id: u64, state: State<'_, AppState>) {
 
 #[tauri::command]
 async fn tool_status(state: State<'_, AppState>) -> Result<ToolStatus, String> {
-    let tools = state.tools.clone();
+    let tools = state.tools.read().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || ToolStatus {
         ytdlp_version: downloader::version(&tools),
         ffmpeg: tools.ffmpeg_dir.is_some(),
+        missing: deps::status(&tools).iter().filter(|c| !c.ok).count(),
     })
     .await
     .map_err(|e| e.to_string())
@@ -53,10 +58,38 @@ async fn tool_status(state: State<'_, AppState>) -> Result<ToolStatus, String> {
 
 #[tauri::command]
 async fn update_ytdlp(state: State<'_, AppState>) -> Result<String, String> {
-    let tools = state.tools.clone();
+    let tools = state.tools.read().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || downloader::update(&tools))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn deps_status(state: State<'_, AppState>) -> Result<Vec<deps::Component>, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || deps::status(&tools))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Downloads the given components (official sources, checksum-checked) into bin\,
+/// emitting "deps" progress, then makes the downloader use them.
+#[tauri::command]
+async fn install_deps(app: tauri::AppHandle, ids: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let tools = state.tools.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bin = deps::bin_dir()?;
+        let result = ids.iter().try_for_each(|id| {
+            deps::install(id, &bin, &|p| {
+                let _ = app.emit("deps", p);
+            })
+        });
+        // pick up whatever was installed, even when a later component failed
+        *tools.write().unwrap() = downloader::find_tools(app.path().resource_dir().ok());
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -154,7 +187,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let tools = downloader::find_tools(app.path().resource_dir().ok());
+            let tools = Arc::new(RwLock::new(downloader::find_tools(app.path().resource_dir().ok())));
             let jobs = Manager::new(app.handle().clone(), tools.clone());
             app.manage(AppState { tools, jobs });
             Ok(())
@@ -166,6 +199,8 @@ fn main() {
             tool_status,
             update_ytdlp,
             app_version,
+            deps_status,
+            install_deps,
             check_app_update,
             download_app_update,
             install_app_update,

@@ -259,6 +259,7 @@ async function checkTools() {
     if (!s.ytdlp_version) $('toolStatus').textContent = '⚠ ไม่พบ yt-dlp';
     else if (!s.ffmpeg) $('toolStatus').textContent = `yt-dlp ${s.ytdlp_version} · ⚠ ไม่พบ ffmpeg (โหลด 1080p+ ไม่ได้)`;
     else $('toolStatus').textContent = `yt-dlp ${s.ytdlp_version}`;
+    setMissing(s.missing || 0);
     return s.ytdlp_version || null;
   } catch (e) {
     $('toolStatus').textContent = '⚠ ' + e;
@@ -413,9 +414,98 @@ function closeMenu() { $('menu').classList.add('hidden'); $('menuBtn').setAttrib
 $('menuBtn').onclick = (e) => { e.stopPropagation(); $('menu').classList.contains('hidden') ? openMenu() : closeMenu(); };
 document.addEventListener('click', (e) => { if (!$('menu').contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
-// a dot on the menu button when a tool is missing, since the status now lives inside the menu
-new MutationObserver(() => $('menuDot').classList.toggle('hidden', !$('toolStatus').textContent.includes('⚠')))
-  .observe($('toolStatus'), { childList: true, characterData: true, subtree: true });
+// a dot on the menu button when a component is missing, since the status lives inside the menu
+function setMissing(n) {
+  $('menuDot').classList.toggle('hidden', !n);
+  $('depsSummary').textContent = n ? `⚠ ขาด ${n} รายการ — กดเพื่อดาวน์โหลด` : 'ครบแล้ว · yt-dlp, FFmpeg, Deno';
+}
+
+// ---------- ส่วนประกอบที่จำเป็น ----------
+let depsBusy = false;
+let depsItems = [];
+const depRow = (id) => $('depsList').querySelector(`[data-id="${id}"]`);
+
+function renderDeps() {
+  $('depsList').replaceChildren(...depsItems.map((c) => {
+    const li = document.createElement('li');
+    li.dataset.id = c.id;
+    li.className = c.ok ? 'ok' : 'bad';
+    li.innerHTML = '<span class="st"></span><span class="nm"><b></b><small></small></span><span class="ver"></span>';
+    li.querySelector('.st').textContent = c.ok ? '✓' : '✕';
+    li.querySelector('b').textContent = c.name;
+    li.querySelector('small').textContent = c.desc;
+    li.querySelector('.ver').textContent = c.ok ? (c.version || 'พร้อมใช้') : (c.fixable ? 'ไม่พบ / ใช้ไม่ได้' : 'ไม่พบ');
+    return li;
+  }));
+  const missing = depsItems.filter((c) => !c.ok && c.fixable);
+  const mb = Math.round(missing.reduce((s, c) => s + c.size, 0) / 1048576);
+  $('depsFix').classList.toggle('hidden', !missing.length);
+  $('depsFix').textContent = `ดาวน์โหลดส่วนที่ขาด (${missing.length} รายการ · ~${mb} MB)`;
+  const note = $('depsNote');
+  note.classList.remove('err');
+  note.textContent = missing.length ? '' : '✓ ครบแล้ว พร้อมใช้งาน';
+  setMissing(depsItems.filter((c) => !c.ok).length);
+}
+
+async function openDeps() {
+  $('deps').classList.remove('hidden');
+  if (depsBusy) return;
+  $('depsList').innerHTML = '<li><span></span><span class="muted">กำลังตรวจ…</span></li>';
+  $('depsFix').classList.add('hidden');
+  $('depsNote').textContent = '';
+  try { depsItems = await invoke('deps_status'); renderDeps(); }
+  catch (e) { $('depsNote').textContent = String(e); $('depsNote').classList.add('err'); }
+}
+function closeDeps() { if (!depsBusy) $('deps').classList.add('hidden'); }
+
+async function fixDeps() {
+  if (activeJobs() > 0) {
+    $('depsNote').textContent = 'รอให้ดาวน์โหลดที่ค้างอยู่เสร็จก่อน แล้วค่อยกดอีกครั้ง';
+    $('depsNote').classList.add('err');
+    return;
+  }
+  const ids = depsItems.filter((c) => !c.ok && c.fixable).map((c) => c.id);
+  depsBusy = true;
+  $('depsFix').disabled = true;
+  $('depsClose').disabled = true;
+  for (const id of ids) {
+    const li = depRow(id);
+    li.className = 'work';
+    li.querySelector('.st').textContent = '↻';
+    li.querySelector('.ver').textContent = 'รอคิว';
+    li.insertAdjacentHTML('beforeend', '<div class="bar"><i></i></div>');
+  }
+  const off = await listen('deps', (e) => {
+    const p = e.payload;
+    const li = depRow(p.id);
+    if (!li) return;
+    const ver = li.querySelector('.ver');
+    if (p.stage === 'download') {
+      ver.textContent = p.total ? `${mb(p.done)} / ${mb(p.total)} MB` : `${mb(p.done)} MB`;
+      if (p.total) li.querySelector('.bar i').style.width = (p.done / p.total) * 100 + '%';
+    } else {
+      ver.textContent = p.stage === 'verify' ? 'ตรวจ checksum…' : 'กำลังติดตั้ง…';
+      li.querySelector('.bar i').style.width = '100%';
+    }
+  });
+  let error = null;
+  try { await invoke('install_deps', { ids }); } catch (e) { error = String(e); }
+  if (typeof off === 'function') off();
+  depsBusy = false;
+  $('depsFix').disabled = false;
+  $('depsClose').disabled = false;
+  try { depsItems = await invoke('deps_status'); } catch (e) {}
+  renderDeps();
+  if (error) { $('depsNote').textContent = '✕ ' + error; $('depsNote').classList.add('err'); }
+  else $('depsNote').textContent = '✓ ดาวน์โหลดและติดตั้งเรียบร้อย พร้อมใช้งาน';
+  checkTools();
+}
+
+$('depsBtn').onclick = () => { closeMenu(); openDeps(); };
+$('depsClose').onclick = closeDeps;
+$('depsFix').onclick = fixDeps;
+$('deps').addEventListener('click', (e) => { if (e.target === $('deps')) closeDeps(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDeps(); });
 
 listen('job', (e) => onJobEvent(e.payload));
 loadSettings();
@@ -428,6 +518,8 @@ $('url').focus();
 function devStub() {
   const handlers = [];
   const upHandlers = [];
+  const depsHandlers = [];
+  let stubFixed = false;
   let next = 1;
   const stopped = new Set();
   let stubVersion = '2026.12.06';
@@ -454,7 +546,7 @@ function devStub() {
         }
         if (cmd === 'get_settings') return { save_dir: 'C:\\Users\\you\\Downloads\\BossKung Downloader', container: 'mp4', audio_format: 'mp3' };
         // preview: the startup check "finds" a newer version once, so the modal can be seen
-        if (cmd === 'tool_status') return { ytdlp_version: stubVersion, ffmpeg: true };
+        if (cmd === 'tool_status') return { ytdlp_version: stubVersion, ffmpeg: true, missing: /deps=missing/.test(location.search) && !stubFixed ? 2 : 0 };
         if (cmd === 'update_ytdlp') { stubVersion = '2026.12.20'; return 'Updated yt-dlp to stable@2026.12.20'; }
         if (cmd === 'start_download') {
           const id = next++;
@@ -470,6 +562,26 @@ function devStub() {
         }
         if (cmd === 'cancel_download') { stopped.add(args.id); fire({ id: args.id, state: 'cancelled' }); return; }
         if (cmd === 'app_version') return '1.0.0';
+        // preview: ?deps=missing pretends Deno and FFmpeg are gone
+        if (cmd === 'deps_status') {
+          const gone = /deps=missing/.test(location.search) && !stubFixed;
+          return [
+            { id: 'ytdlp', name: 'yt-dlp', desc: 'ตัวโหลดวิดีโอจากเว็บต่าง ๆ', ok: true, version: stubVersion, fixable: true, size: 18 << 20 },
+            { id: 'ffmpeg', name: 'FFmpeg', desc: 'รวมภาพกับเสียง แปลงเป็น MP3/WAV', ok: !gone, version: gone ? null : '9.1', fixable: true, size: 114 << 20 },
+            { id: 'deno', name: 'Deno', desc: 'จำเป็นสำหรับโหลดจาก YouTube', ok: !gone, version: gone ? null : '2.9.9', fixable: true, size: 43 << 20 },
+            { id: 'webview2', name: 'WebView2', desc: 'ใช้แสดงหน้าจอโปรแกรม (มากับ Windows)', ok: true, version: '158.0', fixable: false, size: 0 },
+          ];
+        }
+        if (cmd === 'install_deps') {
+          for (const id of args.ids) {
+            const total = id === 'ffmpeg' ? 114 << 20 : 43 << 20;
+            for (let d = 0; d <= total; d += total / 8) { depsHandlers.forEach((h) => h({ payload: { id, stage: 'download', done: d, total } })); await new Promise((r) => setTimeout(r, 200)); }
+            depsHandlers.forEach((h) => h({ payload: { id, stage: 'verify', done: 0, total: 0 } }));
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          stubFixed = true;
+          return null;
+        }
         // preview: ?appupdate=1 pretends a new release exists
         if (cmd === 'check_app_update') return /appupdate=1/.test(location.search) ? { version: '1.2.0', notes: '', url: '', size: 6.6e7, changes: ['แสดงรายการ "มีอะไรใหม่" ตอนอัปเดต', 'ย้ายปุ่มบนแถบหัวเข้าเมนู Hamburger (☰)', 'แก้ชื่อไฟล์ภาษาไทยหายตอนโหลด MP3'] } : null;
         if (cmd === 'download_app_update') {
@@ -480,6 +592,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { (n === 'app-update' ? upHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : handlers).push(h); return () => {}; } },
   };
 }
