@@ -762,7 +762,11 @@ async function checkAppUpdate(silent) {
   btn.disabled = true;
   try {
     const up = await invoke('check_app_update');
-    if (up) return await applyAppUpdate(up);
+    if (up) {
+      btn.disabled = false;
+      if (await askAppUpdate(up)) return await applyAppUpdate(up);
+      return;
+    }
     if (!silent) showModal('เป็นเวอร์ชันล่าสุดแล้ว', 'BossKung Downloader ของคุณเป็นเวอร์ชันล่าสุด', 'v' + (await invoke('app_version')));
   } catch (e) {
     if (!silent) showModal('ตรวจหาอัปเดตไม่สำเร็จ', 'ตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่อีกครั้ง', String(e), true);
@@ -771,12 +775,54 @@ async function checkAppUpdate(silent) {
   }
 }
 
+// "ตรวจพบเวอร์ชันใหม่": version, size, date and what is new; resolves true on Update, false on Cancel.
+let askResolve = null;
+async function askAppUpdate(up) {
+  const current = await invoke('app_version');
+  showModal('ตรวจพบเวอร์ชันใหม่', 'BossKung Downloader มีเวอร์ชันใหม่ให้อัปเดต กด Update เพื่อดาวน์โหลดและติดตั้ง โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ', `v${current} → v${up.version}`);
+  $('modalIcon').textContent = '↻';
+  $('modalIcon').classList.add('up');
+  const facts = [];
+  if (up.size) facts.push(['ขนาด', `${mb(up.size)} MB`]);
+  if (up.published) {
+    const d = new Date(up.published + 'T00:00:00');
+    facts.push(['ออกเมื่อ', isNaN(d) ? up.published : d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })]);
+  }
+  const active = activeJobs();
+  if (active) facts.push(['คิวที่โหลดอยู่', `${active} รายการ (จะรอให้เสร็จก่อน)`]);
+  $('modalFacts').replaceChildren(...facts.map(([k, v]) => {
+    const s = document.createElement('span');
+    s.append(k + ' ', Object.assign(document.createElement('b'), { textContent: v }));
+    return s;
+  }));
+  $('modalFacts').classList.toggle('hidden', !facts.length);
+  const changes = up.changes || [];
+  $('modalChangeList').replaceChildren(...changes.map((c) => Object.assign(document.createElement('li'), { textContent: c })));
+  $('modalChanges').classList.toggle('hidden', !changes.length);
+  $('modalOk').classList.add('hidden');
+  $('modalAsk').classList.remove('hidden');
+  $('modalUpdate').focus();
+  return new Promise((resolve) => { askResolve = resolve; });
+}
+function answerAsk(yes) {
+  if (!askResolve) return;
+  const r = askResolve;
+  askResolve = null;
+  $('modalAsk').classList.add('hidden');
+  if (!yes) {
+    $('modal').classList.add('hidden');
+    if (modalQueue.length) showModal(...modalQueue.shift());
+  }
+  r(yes);
+}
+$('modalUpdate').onclick = () => answerAsk(true);
+$('modalCancel').onclick = () => answerAsk(false);
+
 async function applyAppUpdate(up) {
   const current = await invoke('app_version');
-  showModal('ตรวจพบเวอร์ชันใหม่', 'จะทำการอัปเดตทันที โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ', `v${current} → v${up.version}`);
+  showModal('กำลังอัปเดต', 'โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ', `v${current} → v${up.version}`);
   appUpdating = true; // from here on no other modal may replace this one
   const changes = up.changes || [];
-  const shownAt = Date.now();
   $('modalChangeList').replaceChildren(...changes.map((c) => Object.assign(document.createElement('li'), { textContent: c })));
   $('modalChanges').classList.toggle('hidden', !changes.length);
   $('modalIcon').textContent = '↻';
@@ -798,10 +844,6 @@ async function applyAppUpdate(up) {
       step(`รอให้ดาวน์โหลดที่ค้างอยู่ ${activeJobs()} รายการเสร็จก่อน แล้วจะอัปเดตทันที…`);
       await new Promise((r) => setTimeout(r, 1000));
     }
-    // leave the "มีอะไรใหม่" list on screen long enough to read before the app closes
-    const readFor = changes.length ? 2500 + changes.length * 1200 : 0;
-    const left = shownAt + readFor - Date.now();
-    if (left > 0) await new Promise((r) => setTimeout(r, left));
     step('กำลังติดตั้งเวอร์ชันใหม่…');
     await invoke('install_app_update', { path });
   } catch (e) {
@@ -814,8 +856,10 @@ async function applyAppUpdate(up) {
 }
 
 // ---------- modal ----------
+const modalQueue = [];
 function showModal(title, text, detail, isError) {
   if (appUpdating) return;
+  if (askResolve) { modalQueue.push([title, text, detail, isError]); return; } // shown after the update question
   $('modalTitle').textContent = title;
   $('modalText').textContent = text;
   $('modalDetail').textContent = detail || '';
@@ -823,6 +867,8 @@ function showModal(title, text, detail, isError) {
   $('modalIcon').textContent = isError ? '!' : '✓';
   $('modalIcon').classList.remove('up');
   $('modalOk').classList.remove('hidden');
+  $('modalAsk').classList.add('hidden');
+  $('modalFacts').classList.add('hidden');
   $('modalProgress').classList.add('hidden');
   $('modalChanges').classList.add('hidden');
   $('modal').classList.toggle('err', !!isError);
@@ -830,7 +876,10 @@ function showModal(title, text, detail, isError) {
   $('modalOk').focus();
 }
 // the update modal cannot be dismissed while it is working
-function hideModal() { if (!appUpdating) $('modal').classList.add('hidden'); }
+function hideModal() {
+  if (askResolve) return answerAsk(false);
+  if (!appUpdating) $('modal').classList.add('hidden');
+}
 $('modalOk').onclick = hideModal;
 $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) hideModal(); });
 document.addEventListener('keydown', (e) => {
@@ -1454,7 +1503,7 @@ function devStub() {
           return null;
         }
         // preview: ?appupdate=1 pretends a new release exists
-        if (cmd === 'check_app_update') return /appupdate=1/.test(location.search) ? { version: '1.2.0', notes: '', url: '', size: 6.6e7, changes: ['แสดงรายการ "มีอะไรใหม่" ตอนอัปเดต', 'ย้ายปุ่มบนแถบหัวเข้าเมนู Hamburger (☰)', 'แก้ชื่อไฟล์ภาษาไทยหายตอนโหลด MP3'] } : null;
+        if (cmd === 'check_app_update') return /appupdate=1/.test(location.search) ? { version: '1.2.0', notes: '', url: '', size: 6.6e7, published: '2026-12-12', changes: ['แสดงรายการ "มีอะไรใหม่" ตอนอัปเดต', 'ย้ายปุ่มบนแถบหัวเข้าเมนู Hamburger (☰)', 'แก้ชื่อไฟล์ภาษาไทยหายตอนโหลด MP3'] } : null;
         if (cmd === 'download_app_update') {
           for (let d = 0; d <= 6.6e7; d += 6.6e6) { upHandlers.forEach((h) => h({ payload: { done: d, total: 6.6e7 } })); await new Promise((r) => setTimeout(r, 250)); }
           return 'C:\\temp\\setup.exe';

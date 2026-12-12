@@ -18,6 +18,9 @@ pub struct AppUpdate {
     pub changes: Vec<String>,
     pub url: String,
     pub size: u64,
+    /// release date, "2026-12-12" (empty when GitHub gives none)
+    #[serde(default)]
+    pub published: String,
 }
 
 pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -59,6 +62,7 @@ pub fn from_release(release: &Value, current: &str) -> Option<AppUpdate> {
         notes,
         url: asset.get("browser_download_url")?.as_str()?.to_string(),
         size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
+        published: release.get("published_at").and_then(Value::as_str).unwrap_or("").chars().take(10).collect(),
     })
 }
 
@@ -226,7 +230,7 @@ mod tests {
 
     fn release(tag: &str) -> Value {
         json!({
-            "tag_name": tag, "draft": false, "body": "แก้บั๊ก MP3\n",
+            "tag_name": tag, "draft": false, "body": "แก้บั๊ก MP3\n", "published_at": "2026-12-12T08:30:00Z",
             "assets": [
                 {"name": "notes.txt", "browser_download_url": "https://github.com/x/y/releases/download/v1/notes.txt", "size": 10},
                 {"name": "BossKung-Downloader-Setup.exe", "browser_download_url": "https://github.com/x/y/releases/download/v1.1.0/BossKung-Downloader-Setup.exe", "size": 65000000}
@@ -241,6 +245,7 @@ mod tests {
         assert!(u.url.ends_with("BossKung-Downloader-Setup.exe"));
         assert_eq!(u.size, 65_000_000);
         assert_eq!(u.notes, "แก้บั๊ก MP3");
+        assert_eq!(u.published, "2026-12-12");
     }
 
     #[test]

@@ -172,6 +172,10 @@ select {
 }
 .modal-progress span { display: block; margin-top: 8px; font-size: 12.5px; text-align: center; }
 .modal-icon.up { font-size: 20px; }
+.modal-acts { display: flex; gap: 10px; justify-content: center; }
+.modal-acts button { min-width: 0; flex: 1; max-width: 170px; }
+.modal-facts { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 14px; margin: -6px 0 14px; font-size: 12.5px; }
+.modal-facts span b { color: var(--text); font-weight: 600; }
 
 /* ส่วนประกอบที่จำเป็น */
 .deps-modal { width: min(520px, calc(100vw - 40px)); text-align: left; }
