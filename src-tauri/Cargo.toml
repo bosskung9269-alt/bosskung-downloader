@@ -1,6 +1,6 @@
 [package]
 name = "bosskung-downloader"
-version = "1.4.0"
+version = "1.5.0"
 description = "BossKung Downloader - โหลดวิดีโอจาก YouTube, TikTok, Facebook ฯลฯ"
 edition = "2021"
 
