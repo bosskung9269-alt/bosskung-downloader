@@ -13,6 +13,9 @@ const USER_AGENT: &str = "BossKung-Downloader-Updater";
 pub struct AppUpdate {
     pub version: String,
     pub notes: String,
+    /// the "มีอะไรใหม่" bullet points of the release notes, as plain text
+    #[serde(default)]
+    pub changes: Vec<String>,
     pub url: String,
     pub size: u64,
 }
@@ -49,12 +52,60 @@ pub fn from_release(release: &Value, current: &str) -> Option<AppUpdate> {
             .map(|n| n.to_ascii_lowercase().ends_with("setup.exe"))
             .unwrap_or(false)
     })?;
+    let notes = release.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string();
     Some(AppUpdate {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
-        notes: release.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+        changes: changes(&notes),
+        notes,
         url: asset.get("browser_download_url")?.as_str()?.to_string(),
         size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
     })
+}
+
+/// Removes **bold**, `code` and [text](link) markup from one line of release notes.
+fn plain(s: &str) -> String {
+    let mut out = s.replace("**", "").replace('`', "");
+    // [text](url) -> text
+    while let (Some(a), Some(m)) = (out.find('['), out.find("](")) {
+        let Some(end) = out[m..].find(')').map(|e| m + e) else { break };
+        if a > m {
+            break;
+        }
+        let text = out[a + 1..m].to_string();
+        out.replace_range(a..=end, &text);
+    }
+    out.trim().to_string()
+}
+
+/// The bullet points under a "มีอะไรใหม่" / "What's new" heading; when there is no such
+/// heading, every bullet point in the notes. At most 12.
+pub fn changes(notes: &str) -> Vec<String> {
+    let bullet = |l: &str| {
+        let t = l.trim_start();
+        t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).map(plain)
+    };
+    let heading = |l: &str| {
+        let low = l.to_lowercase();
+        low.contains("มีอะไรใหม่") || low.contains("what's new") || low.contains("changelog")
+    };
+    let lines: Vec<&str> = notes.lines().collect();
+    let mut picked = vec![];
+    if let Some(start) = lines.iter().position(|l| heading(l)) {
+        for l in &lines[start + 1..] {
+            let t = l.trim();
+            if let Some(b) = bullet(l) {
+                picked.push(b);
+            } else if !t.is_empty() && !picked.is_empty() {
+                break; // the next paragraph or heading ends the list
+            }
+        }
+    }
+    if picked.is_empty() {
+        picked = lines.iter().filter_map(|l| bullet(l)).collect();
+    }
+    picked.retain(|s| !s.is_empty());
+    picked.truncate(12);
+    picked
 }
 
 fn agent() -> ureq::Agent {
@@ -149,6 +200,15 @@ mod tests {
         let up = check("0.9.0").unwrap().expect("release v1.0.0 should be newer than 0.9.0");
         println!("{up:?}");
         assert!(up.url.ends_with("Setup.exe"));
+    }
+
+    #[test]
+    fn reads_whats_new_list() {
+        let notes = "## BossKung Downloader v1.1.0\n\n**มีอะไรใหม่**\n- ย้ายปุ่มเข้าเมนู **Hamburger** (☰)\n- ปุ่ม `Check Update`\n\n**อัปเดต:** เปิดโปรแกรม\n- ไม่ใช่รายการนี้\n";
+        assert_eq!(changes(notes), vec!["ย้ายปุ่มเข้าเมนู Hamburger (☰)", "ปุ่ม Check Update"]);
+        let no_heading = "Fixes\n- one [link](https://x.y/z) here\n* two\nplain";
+        assert_eq!(changes(no_heading), vec!["one link here", "two"]);
+        assert!(changes("just text").is_empty());
     }
 
     #[test]

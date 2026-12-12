@@ -315,6 +315,10 @@ async function applyAppUpdate(up) {
   const current = await invoke('app_version');
   showModal('ตรวจพบเวอร์ชันใหม่', 'จะทำการอัปเดตทันที โปรแกรมจะปิดและเปิดขึ้นมาใหม่เองเมื่อเสร็จ', `v${current} → v${up.version}`);
   appUpdating = true; // from here on no other modal may replace this one
+  const changes = up.changes || [];
+  const shownAt = Date.now();
+  $('modalChangeList').replaceChildren(...changes.map((c) => Object.assign(document.createElement('li'), { textContent: c })));
+  $('modalChanges').classList.toggle('hidden', !changes.length);
   $('modalIcon').textContent = '↻';
   $('modalIcon').classList.add('up');
   $('modalOk').classList.add('hidden');
@@ -334,6 +338,10 @@ async function applyAppUpdate(up) {
       step(`รอให้ดาวน์โหลดที่ค้างอยู่ ${activeJobs()} รายการเสร็จก่อน แล้วจะอัปเดตทันที…`);
       await new Promise((r) => setTimeout(r, 1000));
     }
+    // leave the "มีอะไรใหม่" list on screen long enough to read before the app closes
+    const readFor = changes.length ? 2500 + changes.length * 1200 : 0;
+    const left = shownAt + readFor - Date.now();
+    if (left > 0) await new Promise((r) => setTimeout(r, left));
     step('กำลังติดตั้งเวอร์ชันใหม่…');
     await invoke('install_app_update', { path });
   } catch (e) {
@@ -356,6 +364,7 @@ function showModal(title, text, detail, isError) {
   $('modalIcon').classList.remove('up');
   $('modalOk').classList.remove('hidden');
   $('modalProgress').classList.add('hidden');
+  $('modalChanges').classList.add('hidden');
   $('modal').classList.toggle('err', !!isError);
   $('modal').classList.remove('hidden');
   $('modalOk').focus();
@@ -462,7 +471,7 @@ function devStub() {
         if (cmd === 'cancel_download') { stopped.add(args.id); fire({ id: args.id, state: 'cancelled' }); return; }
         if (cmd === 'app_version') return '1.0.0';
         // preview: ?appupdate=1 pretends a new release exists
-        if (cmd === 'check_app_update') return /appupdate=1/.test(location.search) ? { version: '1.1.0', notes: '', url: '', size: 6.6e7 } : null;
+        if (cmd === 'check_app_update') return /appupdate=1/.test(location.search) ? { version: '1.2.0', notes: '', url: '', size: 6.6e7, changes: ['แสดงรายการ "มีอะไรใหม่" ตอนอัปเดต', 'ย้ายปุ่มบนแถบหัวเข้าเมนู Hamburger (☰)', 'แก้ชื่อไฟล์ภาษาไทยหายตอนโหลด MP3'] } : null;
         if (cmd === 'download_app_update') {
           for (let d = 0; d <= 6.6e7; d += 6.6e6) { upHandlers.forEach((h) => h({ payload: { done: d, total: 6.6e7 } })); await new Promise((r) => setTimeout(r, 250)); }
           return 'C:\\temp\\setup.exe';

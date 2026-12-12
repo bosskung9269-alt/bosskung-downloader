@@ -153,6 +153,17 @@ select {
   word-break: break-word;
 }
 .modal button { min-width: 140px; }
+.modal-changes {
+  margin: 0 0 14px; padding: 12px 14px; text-align: left; max-height: 180px; overflow-y: auto;
+  background: var(--card2); border: 1px solid var(--line); border-radius: 10px; user-select: text;
+}
+.mc-title { font-size: 12px; font-weight: 600; color: var(--accent2); margin-bottom: 6px; }
+.modal-changes ul { margin: 0; padding: 0; list-style: none; }
+.modal-changes li { position: relative; padding: 3px 0 3px 18px; font-size: 13px; line-height: 1.45; }
+.modal-changes li::before {
+  content: ""; position: absolute; left: 3px; top: 10px; width: 6px; height: 6px; border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+}
 .modal-progress { margin: 4px 0 2px; text-align: left; }
 .modal-bar { height: 8px; border-radius: 99px; background: #23262e; overflow: hidden; }
 .modal-bar i {

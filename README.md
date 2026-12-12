@@ -29,7 +29,8 @@
 ## ปล่อยเวอร์ชันใหม่ (ปุ่ม Check Update)
 1. `REPO` ใน `src-tauri/src/updater.rs` ชี้ไปที่ repo นี้ (ต้องเป็น public)
 2. เพิ่มเลขเวอร์ชันทั้ง 3 ที่ แล้วรัน `build.ps1`
-3. `gh release create v1.1.0 dist\BossKung-Downloader-Setup.exe --title "v1.1.0" --notes "..."` (tag ต้องตรงกับเวอร์ชัน)
+3. `gh release create v1.1.0 dist\BossKung-Downloader-Setup.exe --title "v1.1.0" --notes-file notes.md` (tag ต้องตรงกับเวอร์ชัน)
+   ใน notes ใส่หัวข้อ `**มีอะไรใหม่**` ตามด้วยรายการ `- ...` — Modal อัปเดตในโปรแกรมจะแสดงรายการนี้
 4. โปรแกรมเก่าจะเจอเวอร์ชันใหม่ตอนเปิด (หรือเมื่อกด Check Update) แล้วดาวน์โหลด ติดตั้งแบบเงียบ และเปิดตัวเองใหม่
 
 ## Build
