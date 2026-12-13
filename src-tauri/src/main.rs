@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bgremove;
+mod upscale;
 mod deps;
 mod downloader;
 mod formats;
@@ -24,6 +25,7 @@ struct AppState {
     presence: presence::Presence,
     stems: stems::StemQueue,
     bg: bgremove::BgQueue,
+    up: upscale::UpQueue,
     pasted: std::sync::atomic::AtomicU64,
 }
 
@@ -268,6 +270,33 @@ fn bg_start(path: String, state: State<'_, AppState>) -> u64 {
     state.bg.start(path)
 }
 
+/// "ขยายรูป": scale 2 or 4, kind "photo" or "anime".
+#[tauri::command]
+fn up_start(path: String, scale: u32, kind: upscale::Kind, state: State<'_, AppState>) -> u64 {
+    state.up.start(path, scale, kind)
+}
+
+#[tauri::command]
+fn up_cancel(id: u64, state: State<'_, AppState>) {
+    state.up.cancel(id);
+}
+
+/// Bytes to download before the first picture of this kind (0 = ready).
+#[tauri::command]
+fn up_missing(kind: upscale::Kind) -> u64 {
+    upscale::missing_bytes(kind)
+}
+
+#[tauri::command]
+async fn up_export(items: Vec<upscale::ExportItem>, dir: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || upscale::export(&items, &dir)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn up_discard(file: String) {
+    upscale::discard(&file);
+}
+
 #[tauri::command]
 fn bg_cancel(id: u64, state: State<'_, AppState>) {
     state.bg.cancel(id);
@@ -422,12 +451,18 @@ fn main() {
             let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
             let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
             let bg = bgremove::BgQueue::new(app.handle().clone());
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, pasted: Default::default() });
+            let up = upscale::UpQueue::new(app.handle().clone());
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             fetch_info,
             bg_start,
+            up_start,
+            up_cancel,
+            up_missing,
+            up_export,
+            up_discard,
             bg_cancel,
             bg_missing,
             pick_images,

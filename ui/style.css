@@ -598,3 +598,22 @@ button.link:hover { text-decoration: underline; background: none; }
 .modal .ed-size.sel { border-color: var(--accent2); background: color-mix(in srgb, var(--accent2) 14%, var(--card2)); }
 .ed-out { font-size: 12px; }
 @media (max-width: 760px) { .ed-body { grid-template-columns: 1fr; } .ed-stage { height: 300px; } .ed-side { max-height: none; } }
+
+/* ขยายรูป */
+.up-opts { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 14px; }
+.up-group { display: flex; align-items: center; gap: 10px; }
+.up-k { font-size: 13px; color: var(--muted); font-weight: 600; }
+.up-seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.up-seg button { padding: 7px 14px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; min-width: 0; }
+.up-seg button:hover { color: var(--text); background: var(--card2); }
+.up-seg button.sel { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+.up-card .bg-view { background: var(--bg); }
+.up-card .bg-view img { object-fit: contain; }
+.up-view-modal { width: min(1200px, calc(100vw - 32px)); padding: 16px 18px 12px; text-align: left; }
+.up-view-head { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+.up-view-head h2 { margin: 0; font-size: 17px; }
+.up-view-head .deps-x { margin-left: auto; }
+.up-view-box { height: min(720px, calc(100vh - 170px)); overflow: auto; border-radius: 10px; border: 1px solid var(--line); cursor: grab; }
+.up-view-box:active { cursor: grabbing; }
+.up-view-box img { display: block; max-width: none; user-select: none; -webkit-user-drag: none; }
+.up-view-tip { margin: 8px 0 0; font-size: 12px; }

@@ -45,3 +45,24 @@ Checked on an RTX 3050 with a 1333x2000 portrait: 5.2 s on DirectML, 18.5 s on C
 mean mask difference 5e-5; clean-up 1.0 s (`cargo test --release live_bgremove -- --ignored
 --nocapture`, BK_PACK / BK_IMG). ISNet general-use (Apache-2.0) was used first: 0.1 s a picture but
 it left halos around hair and kept watermarks. RMBG-1.4 / 2.0 are not used (non-commercial licence).
+
+## ขยายรูป (picture enlarging)
+
+Real-ESRGAN compact models (SRVGGNetCompact, BSD-3-Clause), from the official release
+https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0:
+
+| app file | from | convs | fp16 size |
+|---|---|---|---|
+| `esrgan-general-x4.onnx` (รูปถ่าย) | `realesr-general-x4v3.pth` | 32 | 2,444,914 |
+| `esrgan-anime-x4.onnx` (การ์ตูน) | `realesr-animevideov3.pth` | 16 | 1,253,073 |
+
+```
+python esrgan.py realesr-general-x4v3.pth esrgan-general-x4-fp32.onnx 32
+python fp16.py esrgan-general-x4-fp32.onnx esrgan-general-x4.onnx
+```
+
+`esrgan.py` writes the network out itself (only torch needed); input 1×3×H×W RGB 0..1, output 4×.
+The app feeds fixed 288×288 tiles (256 kept + 16 overlap each side) so DirectML compiles once.
+Checked against the PyTorch model on a 266×400 photo: DirectML fp16 max diff 0.013 (mean 0.0003),
+CPU fp16 0.0035; RTX 3050: 0.12 s (GPU) vs 2.5 s (CPU). In the app (tiles, 400×600 → 1600×2400):
+0.6 s GPU, 10 s CPU, GPU vs CPU max 3/255. Tile corners show no seam.
