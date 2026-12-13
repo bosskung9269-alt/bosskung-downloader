@@ -41,11 +41,11 @@ Demucs v4 - htdemucs, htdemucs_6s models (models\htdemucs.onnx, models\htdemucs_
   Converted to ONNX with the spectrogram moved outside the model, following
   https://github.com/sevagh/demucs.onnx (MIT, Copyright (c) Sevag Hanssian).
 
-ISNet general-use - background removal model for "ตัดพื้นหลัง" (models\isnet-general-use.onnx)
-  https://github.com/xuebinqin/DIS
-  License: Apache-2.0. Copyright (c) Xuebin Qin.
-  The ONNX export published by rembg (https://github.com/danielgatis/rembg, MIT), unchanged.
-  The model is downloaded on first use of "ตัดพื้นหลัง" in the same way.
+BiRefNet (general, Swin-tiny backbone) - background removal model for "ตัดพื้นหลัง"
+(models\birefnet-lite-fp16.onnx)
+  https://github.com/ZhengPeng7/BiRefNet
+  License: MIT. Copyright (c) 2024 ZhengPeng.
+  The official ONNX export, converted to float16. Downloaded on first use of "ตัดพื้นหลัง".
 
 ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
   https://github.com/microsoft/onnxruntime

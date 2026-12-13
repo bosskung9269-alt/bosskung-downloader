@@ -1573,7 +1573,7 @@ async function bgRefresh() {
     const miss = await invoke('bg_missing');
     $('bgNote').textContent = miss > 0
       ? `ครั้งแรกต้องโหลดโมเดลตัดพื้นหลัง ~${Math.round(miss / 1048576)} MB (ครั้งเดียว ใช้ได้ตลอด) · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดรูปไปไหน`
-      : 'ใช้การ์ดจอช่วยอัตโนมัติ (ถ้ามี) · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดรูปไปไหน';
+      : 'ใช้การ์ดจอช่วยอัตโนมัติ (ประมาณ 5 วินาทีต่อรูป ไม่มีการ์ดจอใช้ CPU ได้แต่ช้ากว่า) · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดรูปไปไหน';
   } catch { $('bgNote').textContent = ''; }
 }
 
@@ -1657,7 +1657,7 @@ function setBgState(j, ev) {
   switch (ev.state) {
     case 'queued': status.textContent = 'รอคิว…'; meta.textContent = 'รอคิว'; break;
     case 'pack': status.textContent = `กำลังโหลดโมเดลตัดพื้นหลัง (ครั้งแรก) ${Math.floor(ev.pct || 0)}%`; meta.textContent = 'กำลังโหลดโมเดล'; break;
-    case 'working': status.textContent = 'กำลังตัดพื้นหลัง…'; meta.textContent = 'กำลังตัดพื้นหลัง'; break;
+    case 'working': status.textContent = 'กำลังตัดพื้นหลังและเก็บรายละเอียดขอบ… (ประมาณ 5 วินาที)'; meta.textContent = 'กำลังตัดพื้นหลัง'; break;
     case 'done':
       j.out = ev.out;
       j.size = ev.width ? `${ev.width}×${ev.height}` : '';
@@ -1898,7 +1898,7 @@ function devStub() {
           return id;
         }
         // preview: ตัดพื้นหลัง - drawn pictures and a drawn "cut" result
-        if (cmd === 'bg_missing') return bgPack ? 0 : 171 << 20;
+        if (cmd === 'bg_missing') return bgPack ? 0 : 110 << 20;
         if (cmd === 'pick_images') return ['C:\\Users\\you\\Pictures\\แมวส้ม.jpg', 'C:\\Users\\you\\Pictures\\รองเท้า.png'].map((p, i) => demoPic(p, i));
         if (cmd === 'bg_paste') { const n = ++bgPasted, p = `C:\\Temp\\BossKung Downloader - ตัดพื้นหลัง\\รูปที่วาง ${n}.png`; window.__demoSrc[p] = URL.createObjectURL(new Blob([args])); return p; }
         if (cmd === 'bg_export') { window.__bgExport = args; return args.items.map((it) => args.dir + '\\' + it.name + ' (ตัดพื้นหลัง).png'); }

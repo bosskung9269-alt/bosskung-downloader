@@ -1,4 +1,4 @@
-// "ตัดพื้นหลัง": cuts the background out of a picture with ISNet (general-use, Apache-2.0)
+// "ตัดพื้นหลัง": cuts the background out of a picture with BiRefNet (general, lite; MIT)
 // running in ONNX Runtime — on the graphics card through DirectML when it works, else the
 // processor. The model is downloaded on first use into the app's `models` folder, next to
 // the runtime the แยกเสียง feature uses. Everything stays on this computer.
@@ -15,8 +15,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// ISNet general-use (xuebinqin/DIS, Apache-2.0), the ONNX export rembg publishes.
-const MODEL: PackFile = ("isnet-general-use.onnx", 178_648_008, "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a");
+/// BiRefNet general, Swin-tiny backbone (ZhengPeng7/BiRefNet, MIT): the official ONNX export
+/// converted to float16 (inputs / outputs stay float32), so it fits a 4 GB graphics card.
+const MODEL: PackFile = ("birefnet-lite-fp16.onnx", 114_538_787, "311cfd8088ee71224ba0687b00dfad1ed28fc05aae0ce64e87965cc3d4b29d6a");
 /// The model looks at the picture at this size; the mask is scaled back to the real size.
 const SIDE: u32 = 1024;
 /// Pictures the app opens.
@@ -164,15 +165,17 @@ pub fn open_image(p: &Path) -> Result<DynamicImage, String> {
     Ok(img)
 }
 
-/// ISNet input: RGB squashed to 1024×1024, scaled by the brightest value, minus 0.5, NCHW.
+const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+const STD: [f32; 3] = [0.229, 0.224, 0.225];
+
+/// BiRefNet input: RGB squashed to 1024×1024, ImageNet mean / std, NCHW.
 fn to_input(img: &DynamicImage) -> Vec<f32> {
     let small = img.resize_exact(SIDE, SIDE, FilterType::Triangle).to_rgb8();
-    let max = small.as_raw().iter().copied().max().unwrap_or(255).max(1) as f32;
     let n = (SIDE * SIDE) as usize;
     let mut v = vec![0f32; 3 * n];
     for (i, px) in small.pixels().enumerate() {
         for c in 0..3 {
-            v[c * n + i] = px[c] as f32 / max - 0.5;
+            v[c * n + i] = (px[c] as f32 / 255.0 - MEAN[c]) / STD[c];
         }
     }
     v
@@ -182,17 +185,115 @@ fn predict(s: &mut Session, input: Vec<f32>) -> Result<Vec<f32>, String> {
     let t = Tensor::from_array(([1usize, 3, SIDE as usize, SIDE as usize], input)).map_err(|e| e.to_string())?;
     let out = s.run(ort::inputs!["input_image" => t]).map_err(|e| format!("ตัดพื้นหลังไม่สำเร็จ: {e}"))?;
     let (_, m) = out["output_image"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-    Ok(m.to_vec())
+    // the model gives logits
+    Ok(m.iter().map(|&x| 1.0 / (1.0 + (-x).exp())).collect())
 }
 
-/// Stretches the mask to 0–255 (as rembg does), scales it to the picture and makes it the alpha.
+/// Drops bits of mask that are not part of the subject: specks and corner watermarks, i.e.
+/// every connected piece (of mask > 5%) smaller than 2% of the biggest one.
+fn drop_specks(mask: &mut [f32]) {
+    let side = SIDE as usize;
+    let mut label = vec![0u32; mask.len()];
+    let mut sizes = vec![0usize]; // sizes[label]
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if mask[start] <= 0.05 || label[start] != 0 {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut size = 0;
+        label[start] = id;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            size += 1;
+            let (x, y) = (i % side, i / side);
+            let mut visit = |j: usize| {
+                if mask[j] > 0.05 && label[j] == 0 {
+                    label[j] = id;
+                    stack.push(j);
+                }
+            };
+            if x > 0 { visit(i - 1); }
+            if x + 1 < side { visit(i + 1); }
+            if y > 0 { visit(i - side); }
+            if y + 1 < side { visit(i + side); }
+        }
+        sizes.push(size);
+    }
+    let biggest = sizes.iter().copied().max().unwrap_or(0);
+    for (m, &l) in mask.iter_mut().zip(&label) {
+        if l != 0 && sizes[l as usize] * 50 < biggest {
+            *m = 0.0;
+        }
+    }
+}
+
+/// Box blur of a w×h plane (radius r) through a summed-area table.
+fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut sat = vec![0f64; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0f64;
+        for x in 0..w {
+            row += src[y * w + x] as f64;
+            sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + row;
+        }
+    }
+    let mut out = vec![0f32; w * h];
+    for y in 0..h {
+        let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
+            let s = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
+            out[y * w + x] = (s / ((y1 - y0) * (x1 - x0)) as f64) as f32;
+        }
+    }
+    out
+}
+
+/// One pass of "blur fusion" foreground estimation (Forte & Pitié 2021): the subject's own
+/// colour at semi-transparent edge pixels, without the background showing through.
+fn fuse(img: &[Vec<f32>; 3], fg: &[Vec<f32>; 3], bg: &[Vec<f32>; 3], a: &[f32], w: usize, h: usize, r: usize) -> ([Vec<f32>; 3], [Vec<f32>; 3]) {
+    let inv: Vec<f32> = a.iter().map(|v| 1.0 - v).collect();
+    let (ba, bi) = (box_blur(a, w, h, r), box_blur(&inv, w, h, r));
+    let mut f_out: [Vec<f32>; 3] = Default::default();
+    let mut b_out: [Vec<f32>; 3] = Default::default();
+    for c in 0..3 {
+        let fa: Vec<f32> = fg[c].iter().zip(a).map(|(f, a)| f * a).collect();
+        let bb: Vec<f32> = bg[c].iter().zip(&inv).map(|(b, i)| b * i).collect();
+        let (bf, bb) = (box_blur(&fa, w, h, r), box_blur(&bb, w, h, r));
+        let bf: Vec<f32> = bf.iter().zip(&ba).map(|(f, s)| f / (s + 1e-5)).collect();
+        let bb: Vec<f32> = bb.iter().zip(&bi).map(|(b, s)| b / (s + 1e-5)).collect();
+        f_out[c] = (0..w * h).map(|i| (bf[i] + a[i] * (img[c][i] - a[i] * bf[i] - (1.0 - a[i]) * bb[i])).clamp(0.0, 1.0)).collect();
+        b_out[c] = bb;
+    }
+    (f_out, b_out)
+}
+
+/// Cleans the mask, scales it to the picture as its alpha, and recolours the soft edge pixels
+/// so the old background does not show through hair and outlines.
 fn cut(img: &DynamicImage, mask: &[f32]) -> RgbaImage {
-    let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    let span = (hi - lo).max(1e-6);
-    let bytes: Vec<u8> = mask.iter().map(|v| (((v - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8).collect();
+    let mut mask = mask.to_vec();
+    drop_specks(&mut mask);
+    let bytes: Vec<u8> = mask.iter().map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8).collect();
     let small = GrayImage::from_raw(SIDE, SIDE, bytes).expect("mask is SIDE×SIDE");
     let alpha = image::imageops::resize(&small, img.width(), img.height(), FilterType::Triangle);
     let mut out = img.to_rgba8();
+    let (w, h) = (out.width() as usize, out.height() as usize);
+    let a: Vec<f32> = alpha.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
+    if a.iter().any(|&v| v > 0.0 && v < 1.0) {
+        let raw = out.as_raw();
+        let img_c: [Vec<f32>; 3] = std::array::from_fn(|c| (0..w * h).map(|i| raw[i * 4 + c] as f32 / 255.0).collect());
+        // coarse then fine, as in the paper
+        let (f, b) = fuse(&img_c, &img_c, &img_c, &a, w, h, 90);
+        let (f, _) = fuse(&img_c, &f, &b, &a, w, h, 6);
+        for (i, px) in out.pixels_mut().enumerate() {
+            if a[i] > 0.0 && a[i] < 1.0 {
+                for c in 0..3 {
+                    px[c] = (f[c][i] * 255.0).round() as u8;
+                }
+            }
+        }
+    }
     for (px, a) in out.pixels_mut().zip(alpha.pixels()) {
         // keep any transparency the picture already had
         px[3] = ((px[3] as u16 * a[0] as u16 + 127) / 255) as u8;
@@ -250,22 +351,53 @@ mod tests {
         let v = to_input(&img);
         let n = (SIDE * SIDE) as usize;
         assert_eq!(v.len(), 3 * n);
-        // top-left is red, top-right is blue
-        assert!((v[0] - 0.5).abs() < 1e-3 && (v[2 * n] + 0.5).abs() < 1e-3);
+        // top-left is red, top-right is blue (ImageNet-normalized)
+        let hi = |c: usize| (1.0 - MEAN[c]) / STD[c];
+        let lo = |c: usize| -MEAN[c] / STD[c];
+        assert!((v[0] - hi(0)).abs() < 1e-3 && (v[2 * n] - lo(2)).abs() < 1e-3);
         let r = SIDE as usize - 1;
-        assert!((v[r] + 0.5).abs() < 1e-3 && (v[2 * n + r] - 0.5).abs() < 1e-3);
+        assert!((v[r] - lo(0)).abs() < 1e-3 && (v[2 * n + r] - hi(2)).abs() < 1e-3);
     }
 
     #[test]
     fn mask_becomes_alpha_at_full_size() {
         let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(300, 200, Rgba([10, 20, 30, 255])));
-        // left half background, right half subject; values outside 0..1 are stretched
-        let mask: Vec<f32> = (0..SIDE * SIDE).map(|i| if i % SIDE < SIDE / 2 { 0.1 } else { 0.7 }).collect();
+        // left half background, right half subject
+        let mask: Vec<f32> = (0..SIDE * SIDE).map(|i| if i % SIDE < SIDE / 2 { 0.0 } else { 1.0 }).collect();
         let out = cut(&img, &mask);
         assert_eq!(out.dimensions(), (300, 200));
         assert_eq!(out.get_pixel(5, 100)[3], 0);
         assert_eq!(out.get_pixel(295, 100)[3], 255);
         assert_eq!(&out.get_pixel(295, 100).0[..3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn specks_and_watermarks_are_dropped() {
+        let s = SIDE as usize;
+        let mut mask = vec![0f32; s * s];
+        for y in 100..900 { for x in 300..700 { mask[y * s + x] = 1.0; } } // the subject
+        for y in 950..980 { for x in 10..40 { mask[y * s + x] = 0.8; } } // a corner logo
+        for y in 500..520 { for x in 690..720 { mask[y * s + x] = 0.6; } } // touching the subject
+        drop_specks(&mut mask);
+        assert_eq!(mask[960 * s + 20], 0.0);
+        assert_eq!(mask[500 * s + 500], 1.0);
+        assert_eq!(mask[510 * s + 715], 0.6);
+    }
+
+    #[test]
+    fn edge_colour_drops_the_background() {
+        // a red subject on a white background, with a soft edge column
+        let (w, h) = (40usize, 10usize);
+        let a: Vec<f32> = (0..w * h).map(|i| match i % w { x if x < 18 => 1.0, 18..=21 => 0.5, _ => 0.0 }).collect();
+        let img: [Vec<f32>; 3] = std::array::from_fn(|c| (0..w * h).map(|i| {
+            let fg = if c == 0 { 1.0 } else { 0.0 };
+            a[i] * fg + (1.0 - a[i]) * 1.0
+        }).collect());
+        let (f, b) = fuse(&img, &img, &img, &a, w, h, 8);
+        let (f, _) = fuse(&img, &f, &b, &a, w, h, 2);
+        let i = 5 * w + 19; // a half-transparent pixel: pink in the photo, red underneath
+        assert!(img[1][i] > 0.4);
+        assert!(f[0][i] > 0.9 && f[1][i] < 0.2 && f[2][i] < 0.2, "{} {} {}", f[0][i], f[1][i], f[2][i]);
     }
 
     #[test]
@@ -283,7 +415,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Real model: BK_PACK = models folder (with the runtime + isnet), BK_IMG = a photo.
+    /// Real model: BK_PACK = models folder (with the runtime + BiRefNet), BK_IMG = a photo.
     #[test]
     #[ignore]
     fn live_bgremove() {
@@ -300,9 +432,12 @@ mod tests {
             masks.push(m);
         }
         let diff = masks[0].iter().zip(&masks[1]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-        println!("max GPU/CPU difference {diff}");
-        assert!(diff < 1e-3);
+        let mean = masks[0].iter().zip(&masks[1]).map(|(a, b)| (a - b).abs()).sum::<f32>() / masks[0].len() as f32;
+        println!("GPU/CPU difference max {diff}, mean {mean}");
+        assert!(diff < 0.3 && mean < 1e-3, "fp16 on the card vs the processor");
+        let t = std::time::Instant::now();
         let out = cut(&img, &masks[0]);
+        println!("clean-up + alpha: {:?}", t.elapsed());
         let fg = out.pixels().filter(|p| p[3] > 128).count() as f64 / out.pixels().len() as f64;
         println!("subject {:.1}% of the picture", fg * 100.0);
         assert!(fg > 0.05 && fg < 0.95);

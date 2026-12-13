@@ -25,15 +25,23 @@ The runtime files come unchanged from NuGet: Microsoft.ML.OnnxRuntime.DirectML 1
 Sizes and SHA-256 of all four files are pinned in src-tauri/src/stems/mod.rs.
 ## ตัดพื้นหลัง (background removal)
 
-models/isnet-general-use.onnx is ISNet general-use (xuebinqin/DIS, Apache-2.0) exactly as
-rembg publishes it: https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
-(178,648,008 bytes, SHA-256 60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a,
-pinned in src-tauri/src/bgremove.rs). It runs on DirectML as is: no graph fixes needed.
+models/birefnet-lite-fp16.onnx is BiRefNet general with the Swin-tiny backbone (ZhengPeng7/BiRefNet,
+MIT), the official export BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx from the repository's v1
+release, converted to float16 with inputs / outputs kept float32:
 
-Input 1x3x1024x1024 (RGB / brightest value - 0.5), output `output_image` 1x1x1024x1024 (already
-sigmoid; stretched to 0-255 and scaled back to the picture's size as its alpha).
+    pip install onnx onnxconverter-common
+    python -I fp16.py BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx birefnet-lite-fp16.onnx
+    # fp16.py: float16.convert_float_to_float16(onnx.load(src), keep_io_types=True), then onnx.save
 
-Checked on an RTX 3050: 0.12 s a picture on DirectML, 1.0 s on CPU, GPU/CPU masks differ by at
-most 4e-6 (`cargo test live_bgremove -- --ignored --nocapture`, BK_PACK / BK_IMG).
-BiRefNet (MIT) was tried first: its lite ONNX ran out of graphics memory on DirectML (4 GB card)
-and took 20 s a picture on CPU. RMBG-1.4 / 2.0 are not used (non-commercial licence).
+(114,538,787 bytes, SHA-256 311cfd8088ee71224ba0687b00dfad1ed28fc05aae0ce64e87965cc3d4b29d6a, pinned in
+src-tauri/src/bgremove.rs.) The float32 export runs out of memory on a 4 GB card under DirectML;
+float16 fits. Input 1x3x1024x1024 RGB with ImageNet mean/std, output `output_image` = logits.
+
+The app then drops mask pieces smaller than 2% of the biggest (specks, corner watermarks) and
+recolours the soft edge pixels with blur-fusion foreground estimation (Forte & Pitié 2021), so the old
+background does not show through hair.
+
+Checked on an RTX 3050 with a 1333x2000 portrait: 5.2 s on DirectML, 18.5 s on CPU, fp16 GPU vs CPU
+mean mask difference 5e-5; clean-up 1.0 s (`cargo test --release live_bgremove -- --ignored
+--nocapture`, BK_PACK / BK_IMG). ISNet general-use (Apache-2.0) was used first: 0.1 s a picture but
+it left halos around hair and kept watermarks. RMBG-1.4 / 2.0 are not used (non-commercial licence).
