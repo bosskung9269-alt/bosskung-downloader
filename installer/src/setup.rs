@@ -127,6 +127,23 @@ pub fn close_app() {
     std::thread::sleep(std::time::Duration::from_millis(800));
 }
 
+/// File::create, retried for up to 10 s while Windows still holds the old file
+/// (the closed app's processes letting go, or a virus scan of it).
+fn create_retrying(path: &Path) -> io::Result<File> {
+    let start = std::time::Instant::now();
+    loop {
+        match File::create(path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
+                if start.elapsed() > std::time::Duration::from_secs(10) {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            r => return r,
+        }
+    }
+}
+
 fn shortcut_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     let lnk = format!("{APP_NAME}.lnk");
     let desktop = dirs::desktop_dir().map(|d| d.join(&lnk));
@@ -194,7 +211,7 @@ pub fn install(opts: &InstallOptions, progress: &dyn Fn(f64, &str)) -> Result<Pa
         if let Some(p) = target.parent() {
             fs::create_dir_all(p).map_err(|e| thai_io(&e, &rel))?;
         }
-        let mut out = File::create(&target).map_err(|e| thai_io(&e, &rel))?;
+        let mut out = create_retrying(&target).map_err(|e| thai_io(&e, &rel))?;
         let mut buf = vec![0u8; 1 << 20];
         loop {
             let k = entry.read(&mut buf).map_err(|e| format!("แตกไฟล์ไม่สำเร็จ: {e}"))?;
@@ -214,7 +231,7 @@ pub fn install(opts: &InstallOptions, progress: &dyn Fn(f64, &str)) -> Result<Pa
     progress(94.0, UNINSTALL_EXE);
     {
         let mut src = File::open(&exe).map_err(|e| e.to_string())?.take(footer.offset);
-        let mut dst = File::create(dir.join(UNINSTALL_EXE)).map_err(|e| thai_io(&e, UNINSTALL_EXE))?;
+        let mut dst = create_retrying(&dir.join(UNINSTALL_EXE)).map_err(|e| thai_io(&e, UNINSTALL_EXE))?;
         io::copy(&mut src, &mut dst).map_err(|e| thai_io(&e, UNINSTALL_EXE))?;
     }
     files.push(UNINSTALL_EXE.into());
@@ -337,6 +354,27 @@ pub fn dir_size_needed() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn install_waits_for_a_locked_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("bk-setup-lock-{}.exe", std::process::id()));
+        fs::write(&p, b"old").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        assert!(File::create(&p).is_err(), "the file should be locked");
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let mut f = create_retrying(&p).expect("waits until the file is free");
+        assert!(started.elapsed().as_millis() >= 400);
+        io::Write::write_all(&mut f, b"new").unwrap();
+        drop(f);
+        t.join().unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        let _ = fs::remove_file(&p);
+    }
+
     use super::*;
 
     #[test]
