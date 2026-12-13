@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bgremove;
+mod tiktok;
 mod deps;
 mod downloader;
 mod formats;
@@ -24,6 +25,7 @@ struct AppState {
     presence: presence::Presence,
     stems: stems::StemQueue,
     bg: bgremove::BgQueue,
+    tt: tiktok::TikTokQueue,
     pasted: std::sync::atomic::AtomicU64,
 }
 
@@ -268,6 +270,31 @@ fn bg_start(path: String, state: State<'_, AppState>) -> u64 {
     state.bg.start(path)
 }
 
+/// "TikTok คมชัด": quality is "2k" or "4k"; the clip is saved in `dir`.
+#[tauri::command]
+fn tt_start(path: String, quality: String, dir: String, state: State<'_, AppState>) -> u64 {
+    state.tt.start(path, tiktok::Quality::parse(&quality), dir)
+}
+
+#[tauri::command]
+fn tt_cancel(id: u64, state: State<'_, AppState>) {
+    state.tt.cancel(id);
+}
+
+#[tauri::command]
+async fn pick_videos(app: tauri::AppHandle) -> Vec<String> {
+    app.dialog()
+        .file()
+        .set_title("เลือกคลิปวิดีโอ")
+        .add_filter("วิดีโอ", &tiktok::EXTENSIONS)
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
 #[tauri::command]
 fn bg_cancel(id: u64, state: State<'_, AppState>) {
     state.bg.cancel(id);
@@ -422,12 +449,16 @@ fn main() {
             let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
             let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
             let bg = bgremove::BgQueue::new(app.handle().clone());
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, pasted: Default::default() });
+            let tt = tiktok::TikTokQueue::new(app.handle().clone(), tools.clone());
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, tt, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             fetch_info,
             bg_start,
+            tt_start,
+            tt_cancel,
+            pick_videos,
             bg_cancel,
             bg_missing,
             pick_images,
