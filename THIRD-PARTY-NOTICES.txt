@@ -66,6 +66,16 @@ Real-ESRGAN compact models - picture enlarging for "ขยายรูป"
   The released weights, exported to ONNX (tools/stem-models/esrgan.py) and converted to float16.
   Downloaded on first use of "ขยายรูป".
 
+LaMa (big-lama) - object / watermark removal for "ลบสิ่งของ" (models\lama-inpaint.onnx)
+  https://github.com/advimman/lama
+  License: Apache License 2.0. Copyright (c) Samsung AI Center Moscow and the LaMa authors
+  (Suvorov et al., "Resolution-robust Large Mask Inpainting with Fourier Convolutions", WACV 2022).
+  ONNX export: https://huggingface.co/Carve/LaMa-ONNX (Apache-2.0). Changed by BossKung Downloader:
+  its 2-D x 5-D MatMul nodes were rewritten into an equivalent Squeeze / MatMul / Unsqueeze form so
+  DirectML can run them (tools/stem-models/lama_dml.py); the weights are unchanged.
+  Full license text: https://www.apache.org/licenses/LICENSE-2.0
+  Downloaded on first use of "ลบสิ่งของ".
+
 ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
   https://github.com/microsoft/onnxruntime
   License: MIT. Copyright (c) Microsoft Corporation.

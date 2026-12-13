@@ -617,3 +617,30 @@ button.link:hover { text-decoration: underline; background: none; }
 .up-view-box:active { cursor: grabbing; }
 .up-view-box img { display: block; max-width: none; user-select: none; -webkit-user-drag: none; }
 .up-view-tip { margin: 8px 0 0; font-size: 12px; }
+
+/* ลบสิ่งของ */
+.ip-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ip-gap { flex: 1; }
+.ip-size { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.ip-size input { width: 120px; accent-color: var(--accent); }
+.ip-size b { min-width: 42px; color: var(--text); font-weight: 600; }
+.ip-view { position: relative; display: flex; overflow: auto; height: min(620px, calc(100vh - 290px)); min-height: 300px;
+  border-radius: 10px; border: 1px solid var(--line); background-color: var(--bg); touch-action: none; }
+.ip-stage { position: relative; flex: none; margin: auto; box-shadow: 0 6px 30px rgba(0,0,0,.45); }
+.ip-stage img, .ip-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-drag: none; }
+.ip-stage canvas { opacity: .55; cursor: none; }
+.ip-view.pan .ip-stage canvas, .ip-view.pan { cursor: grab; }
+.ip-view.panning .ip-stage canvas, .ip-view.panning { cursor: grabbing; }
+.ip-view.orig .ip-stage canvas { visibility: hidden; }
+.ip-cursor { position: absolute; pointer-events: none; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.6); transform: translate(-50%, -50%); }
+.ip-wrap:has(.ip-view.pan) .ip-cursor { display: none; }
+.ip-wrap { position: relative; }
+.ip-busy { position: absolute; inset: 0; border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: rgba(0,0,0,.35); }
+.ip-busy .bg-scan { display: block; }
+.ip-busy-box { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 22px; border-radius: 12px; background: rgba(20,20,24,.85); font-weight: 600; min-width: 220px; }
+.ip-busy-box .bar { width: 100%; }
+.ip-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ip-info { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; overflow: hidden; }
+.ip-info b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.ip-info span { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ip-tip { margin: 8px 0 0; font-size: 12px; }

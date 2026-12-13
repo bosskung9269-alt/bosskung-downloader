@@ -66,3 +66,22 @@ The app feeds fixed 288×288 tiles (256 kept + 16 overlap each side) so DirectML
 Checked against the PyTorch model on a 266×400 photo: DirectML fp16 max diff 0.013 (mean 0.0003),
 CPU fp16 0.0035; RTX 3050: 0.12 s (GPU) vs 2.5 s (CPU). In the app (tiles, 400×600 → 1600×2400):
 0.6 s GPU, 10 s CPU, GPU vs CPU max 3/255. Tile corners show no seam.
+
+## ลบสิ่งของ (object / watermark removal)
+
+big-lama (advimman/lama, Apache-2.0) from the ONNX export
+https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx (opset 17, fixed 1×3×512×512 image in
+0..1 with the hole blanked + 1×1×512×512 mask, 1 = fill; output 0..255).
+
+DirectML rejects its 144 `MatMul(A[n,n], B[b,c,h,w,1])` nodes (2-D × 5-D broadcast, "parameter is
+incorrect"); `lama_dml.py` rewrites each as `Unsqueeze(MatMul(Squeeze(B,-1), Transpose(A)), -1)`:
+
+```
+python lama_dml.py lama_fp32.onnx lama-inpaint.onnx      # 208,056,461 bytes
+```
+
+Same output as the original (CPU max 0.0005, DirectML max 0.006 on 0..255). RTX 3050: 0.3 s per
+512 piece after the first run (DirectML compiles once, ~1-2 s), CPU ~3 s. Float16 is not usable:
+activations overflow and the fill turns to noise. The app cuts each painted spot out at about twice
+its size, fills it at 512 and pastes back only the painted part (soft edge), so the rest of the
+picture is untouched.

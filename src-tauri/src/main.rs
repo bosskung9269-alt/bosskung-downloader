@@ -2,6 +2,7 @@
 
 mod bgremove;
 mod upscale;
+mod inpaint;
 mod deps;
 mod downloader;
 mod formats;
@@ -26,6 +27,7 @@ struct AppState {
     stems: stems::StemQueue,
     bg: bgremove::BgQueue,
     up: upscale::UpQueue,
+    ip: Arc<inpaint::Eraser>,
     pasted: std::sync::atomic::AtomicU64,
 }
 
@@ -297,6 +299,42 @@ fn up_discard(file: String) {
     upscale::discard(&file);
 }
 
+/// Bytes to download before the first erase (0 = ready).
+#[tauri::command]
+fn ip_missing() -> u64 {
+    inpaint::missing_bytes()
+}
+
+/// Lets the page show a picture opened for ลบสิ่งของ.
+#[tauri::command]
+fn ip_open(path: String, app: tauri::AppHandle) {
+    let _ = app.asset_protocol_scope().allow_file(&path);
+}
+
+/// The painted mask (PNG, white = remove) as the raw body; the picture's path in x-src.
+/// Model download progress goes out as "ip-pack" events.
+#[tauri::command]
+async fn ip_erase(request: tauri::ipc::Request<'_>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<inpaint::Done, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("ไม่ได้รับส่วนที่ระบาย".into());
+    };
+    let src = percent_decode(request.headers().get("x-src").and_then(|v| v.to_str().ok()).unwrap_or(""));
+    let (data, ip) = (data.clone(), state.ip.clone());
+    tauri::async_runtime::spawn_blocking(move || ip.erase(&src, &data, &|pct| { let _ = app.emit("ip-pack", pct); }))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ip_save(path: String, dir: String, name: String, ext: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || inpaint::save(&path, &dir, &name, &ext)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn ip_discard(file: String) {
+    inpaint::discard(&file);
+}
+
 #[tauri::command]
 fn bg_cancel(id: u64, state: State<'_, AppState>) {
     state.bg.cancel(id);
@@ -452,7 +490,9 @@ fn main() {
             let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
             let bg = bgremove::BgQueue::new(app.handle().clone());
             let up = upscale::UpQueue::new(app.handle().clone());
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, pasted: Default::default() });
+            let ip = Arc::new(inpaint::Eraser::new());
+            let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -463,6 +503,11 @@ fn main() {
             up_missing,
             up_export,
             up_discard,
+            ip_missing,
+            ip_open,
+            ip_erase,
+            ip_save,
+            ip_discard,
             bg_cancel,
             bg_missing,
             pick_images,

@@ -50,7 +50,8 @@
     <button class="tab active" data-page="download" role="tab" title="ดาวน์โหลด"><span class="t-ico">📥</span><span class="t-name">ดาวน์โหลด</span></button>
     <button class="tab" data-page="stems" role="tab" title="แยกเสียง"><span class="t-ico">🎧</span><span class="t-name">แยกเสียง</span></button>
     <button class="tab" data-page="bg" role="tab" title="ตัดพื้นหลัง"><span class="t-ico">✂️</span><span class="t-name">ตัดพื้นหลัง</span></button>
-    <button class="tab" data-page="up" role="tab" title="ขยายรูปให้ชัดด้วย AI"><span class="t-ico">🔍</span><span class="t-name">ขยายรูป</span><span class="t-new">ใหม่</span></button>
+    <button class="tab" data-page="up" role="tab" title="ขยายรูปให้ชัดด้วย AI"><span class="t-ico">🔍</span><span class="t-name">ขยายรูป</span></button>
+    <button class="tab" data-page="ip" role="tab" title="ลบสิ่งของ / ลายน้ำ ออกจากรูปด้วย AI"><span class="t-ico">🧽</span><span class="t-name">ลบสิ่งของ</span><span class="t-new">ใหม่</span></button>
     <div class="side-gap"></div>
     <button id="sideHistory" class="side-item" title="ประวัติการโหลด"><span class="t-ico">🕘</span><span class="t-name">ประวัติ</span></button>
     <button id="sideSettings" class="side-item" title="ตั้งค่า"><span class="t-ico">⚙️</span><span class="t-name">ตั้งค่า</span></button>
@@ -316,6 +317,48 @@
       <div id="upList" class="bg-grid"><p class="empty muted">ยังไม่มีรูป — เลือกรูปด้านบนเพื่อเริ่ม · ขยายเสร็จแล้วลากเส้นกลางรูปเพื่อเทียบ หรือกด 🔎 ดูขนาดจริง</p></div>
     </section>
   </main>
+
+  <main id="pageIp" class="hidden">
+    <section class="card" id="ipStart">
+      <div id="ipDrop" class="drop">
+        <div class="drop-icon">🧽</div>
+        <b>ลากรูปมาวางที่นี่ หรือกด Ctrl+V เพื่อวางรูป</b>
+        <span class="muted">ระบายทับคน ลายน้ำ ตัวหนังสือ หรือสิ่งของที่ไม่อยากได้ แล้ว AI จะเติมให้เนียน — PNG · JPG · WEBP · BMP</span>
+        <div class="drop-row bg-row"><button id="ipPick" class="primary">เลือกรูป…</button></div>
+      </div>
+      <p id="ipNote" class="hint muted"></p>
+    </section>
+
+    <section class="card ip-editor hidden" id="ipEditor">
+      <div class="ip-bar">
+        <div class="up-seg" id="ipTool"><button data-v="brush" title="ระบายตรงที่จะลบ (B)">🖌 ระบาย</button><button data-v="eraser" title="ลบส่วนที่ระบายเกิน (E)">🩹 ยางลบ</button></div>
+        <label class="ip-size" title="ขนาดแปรง ( [ และ ] )">ขนาด <input id="ipSize" type="range" min="4" max="300"><b id="ipSizeV"></b></label>
+        <button id="ipUndo" class="ghost small" title="ย้อนกลับ (Ctrl+Z)">↶</button>
+        <button id="ipRedo" class="ghost small" title="ทำซ้ำ (Ctrl+Y)">↷</button>
+        <button id="ipClearMask" class="ghost small">ล้างที่ระบาย</button>
+        <span class="ip-gap"></span>
+        <button id="ipFit" class="ghost small" title="พอดีจอ">⤢ พอดีจอ</button>
+        <button id="ipOrig" class="ghost small" title="กดค้างเพื่อดูรูปต้นฉบับ">👁 ดูต้นฉบับ</button>
+        <button id="ipGo" class="primary" title="Enter">✨ ลบเลย</button>
+      </div>
+      <div class="ip-wrap">
+        <div id="ipView" class="ip-view"><div id="ipStage" class="ip-stage checker"><img id="ipImg" alt=""><canvas id="ipMask"></canvas></div></div>
+        <div id="ipCursor" class="ip-cursor hidden"></div>
+        <div id="ipBusy" class="ip-busy hidden">
+          <div class="bg-scan"><i class="bg-beam"></i></div>
+          <div class="ip-busy-box"><span class="bg-spin"></span><span id="ipBusyText">กำลังลบ…</span><div class="bar"><div class="fill" id="ipBusyFill"></div></div></div>
+        </div>
+      </div>
+      <div class="ip-foot">
+        <div class="ip-info"><b id="ipName"></b><span id="ipMeta" class="muted"></span></div>
+        <button id="ipOther" class="ghost small">เปิดรูปอื่น</button>
+        <div class="up-seg" id="ipFmt"><button data-v="png">PNG</button><button data-v="jpg">JPG</button></div>
+        <button id="ipSave" class="primary small">⬇ บันทึกรูป</button>
+        <button id="ipOpen" class="ghost small hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
+      </div>
+      <p class="muted ip-tip">เลื่อนลูกกลิ้งเพื่อซูม · กด Space ค้างแล้วลาก หรือคลิกขวาลาก เพื่อเลื่อนรูป · ของชิ้นใหญ่ลบทีละส่วนจะเนียนกว่า · ลบซ้ำได้หลายรอบ</p>
+    </section>
+  </main>
   </div>
   </div>
 
@@ -333,6 +376,7 @@
         <div class="bg-info"><div class="bg-name"></div><div class="bg-meta muted"></div></div>
         <button class="ghost small act-open hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
         <button class="ghost small act-view" disabled title="ดูขนาดจริง เทียบก่อน / หลัง">🔎</button>
+        <button class="ghost small act-ip" disabled title="ลบสิ่งของ / ลายน้ำ ในรูปนี้">🧽</button>
         <button class="primary small act-save" disabled>⬇ PNG</button>
         <button class="ghost small act-remove" title="ลบออกจากรายการ">✕</button>
       </div>
@@ -367,6 +411,7 @@
         <button class="ghost small act-open hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
         <button class="ghost small act-edit" disabled title="เปลี่ยนพื้นหลัง / ครอปรูป">🎨 แต่ง</button>
         <button class="ghost small act-up" disabled title="ขยายรูปนี้ให้ใหญ่และคมขึ้น">🔍</button>
+        <button class="ghost small act-ip" disabled title="ลบสิ่งของ / ลายน้ำ ในรูปนี้">🧽</button>
         <button class="primary small act-save" disabled>⬇ PNG</button>
         <button class="ghost small act-remove" title="ลบออกจากรายการ">✕</button>
       </div>

@@ -687,8 +687,8 @@ function onJobEvent(ev) {
 let busySince = null;
 function pushPresence() {
   const s = state.settings;
-  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : []), ...(state.upJobs ? state.upJobs.values() : [])];
-  const running = all.filter((j) => (j.bg || j.up ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
+  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : []), ...(state.upJobs ? state.upJobs.values() : []), ...(state.ipJob ? [state.ipJob] : [])];
+  const running = all.filter((j) => (j.bg || j.up || j.ip ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
   const waiting = all.filter((j) => j.state === 'queued').length;
   let details = 'ว่างอยู่', line = '';
   if (running.length) {
@@ -696,7 +696,7 @@ function pushPresence() {
     const first = running[0];
     const stems = running.every((j) => j.stems);
     if (running.length === 1 && !s.discord_hide_title && first.title) {
-      details = (first.up ? 'กำลังขยายรูป: ' : first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
+      details = (first.ip ? 'กำลังลบสิ่งของในรูป: ' : first.up ? 'กำลังขยายรูป: ' : first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
     } else {
       details = running.every((j) => j.up) ? `กำลังขยายรูป ${running.length} รูป` : running.every((j) => j.bg) ? `กำลังตัดพื้นหลัง ${running.length} รูป` : stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
     }
@@ -1159,6 +1159,8 @@ function showPage(page) {
   $('pageStems').classList.toggle('hidden', page !== 'stems');
   $('pageBg').classList.toggle('hidden', page !== 'bg');
   $('pageUp').classList.toggle('hidden', page !== 'up');
+  $('pageIp').classList.toggle('hidden', page !== 'ip');
+  if (page === 'ip' && typeof ipRefresh === 'function') ipRefresh();
   if (page === 'up' && typeof upRefresh === 'function') upRefresh();
   if (page === 'bg' && typeof bgRefresh === 'function') bgRefresh();
   if (page === 'stems') stemRefresh();
@@ -1220,13 +1222,14 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop')];
+const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop')];
 listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
 listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
   dropZones().forEach((z) => z.classList.remove('over'));
   const paths = (e.payload && e.payload.paths) || [];
   const pics = paths.filter((x) => /\.(png|jpe?g|jfif|webp|bmp)$/i.test(x));
+  if (pics.length && !$('pageIp').classList.contains('hidden')) { ipOpenPic(pics[0]); return; }
   if (pics.length && !$('pageUp').classList.contains('hidden')) { upAdd(pics); return; }
   if (pics.length) { showPage('bg'); bgAdd(pics); return; }
   const p = paths.find((x) => AUDIO_EXT.test(x));
@@ -1608,6 +1611,7 @@ function addBgJob(id, path) {
     j = { id, el, bg: true, state: 'queued' };
     el.querySelector('.act-save').onclick = () => bgSave([j]);
     el.querySelector('.act-edit').onclick = () => openEditor(j);
+    el.querySelector('.act-ip').onclick = () => { if (j.out) { showPage('ip'); ipOpenPic(j.out, (j.title || 'รูป') + ' (ตัดพื้นหลัง)'); } };
     el.querySelector('.act-up').onclick = () => { if (j.out) { showPage('up'); upAdd([j.out], (j.title || 'รูป') + ' (ตัดพื้นหลัง)'); } };
     el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.saved });
     el.querySelector('.act-remove').onclick = () => removeBgJob(j);
@@ -1659,6 +1663,7 @@ function setBgState(j, ev) {
   el.querySelector('.act-save').disabled = ev.state !== 'done';
   el.querySelector('.act-edit').disabled = ev.state !== 'done';
   el.querySelector('.act-up').disabled = ev.state !== 'done';
+  el.querySelector('.act-ip').disabled = ev.state !== 'done';
   el.querySelector('.act-remove').title = ['queued', 'pack', 'working'].includes(ev.state) ? 'ยกเลิก' : 'ลบออกจากรายการ';
   const meta = el.querySelector('.bg-meta');
   switch (ev.state) {
@@ -1727,8 +1732,8 @@ $('bgClear').onclick = () => {
 };
 // Ctrl+V on the ตัดพื้นหลัง page: a copied picture (screenshot, image from a web page)
 document.addEventListener('paste', async (e) => {
-  const toUp = !$('pageUp').classList.contains('hidden');
-  if (($('pageBg').classList.contains('hidden') && !toUp) || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const toUp = !$('pageUp').classList.contains('hidden'), toIp = !$('pageIp').classList.contains('hidden');
+  if (($('pageBg').classList.contains('hidden') && !toUp && !toIp) || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
   const items = [...(e.clipboardData ? e.clipboardData.items : [])].filter((i) => i.type.startsWith('image/'));
   if (!items.length) return;
   e.preventDefault();
@@ -1741,7 +1746,7 @@ document.addEventListener('paste', async (e) => {
       showModal('วางรูปไม่สำเร็จ', 'ลองบันทึกรูปเป็นไฟล์แล้วเลือกรูปแทน', String(err), true);
     }
   }
-  toUp ? upAdd(paths) : bgAdd(paths);
+  if (toIp) { if (paths[0]) ipOpenPic(paths[0]); } else toUp ? upAdd(paths) : bgAdd(paths);
 });
 
 // ---------- ขยายรูป: Real-ESRGAN 2× / 4×, tile by tile on the graphics card ----------
@@ -1797,6 +1802,7 @@ function addUpJob(id) {
   j = { id, el, up: true, state: 'queued' };
   el.querySelector('.act-save').onclick = () => upSave([j]);
   el.querySelector('.act-view').onclick = () => openUpView(j);
+  el.querySelector('.act-ip').onclick = () => { if (j.out) { showPage('ip'); ipOpenPic(j.out, `${j.title || 'รูป'} (ขยาย ${j.scale || 4}x)`); } };
   el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.saved });
   el.querySelector('.act-remove').onclick = () => removeUpJob(j);
   const view = el.querySelector('.bg-view');
@@ -1838,6 +1844,7 @@ function setUpState(j, ev) {
   el.querySelector('.fill').style.width = (ev.pct != null ? ev.pct : 0) + '%';
   el.querySelector('.act-save').disabled = ev.state !== 'done';
   el.querySelector('.act-view').disabled = ev.state !== 'done';
+  el.querySelector('.act-ip').disabled = ev.state !== 'done';
   el.querySelector('.act-remove').title = ['queued', 'pack', 'working'].includes(ev.state) ? 'ยกเลิก' : 'ลบออกจากรายการ';
   const tag = j.scale ? `${j.scale}× ${UP_KIND[j.kind] || ''}` : '';
   if (ev.size) j.size = ev.size;
@@ -1946,6 +1953,295 @@ document.addEventListener('keydown', (e) => {
   box.addEventListener('pointerup', end);
   box.addEventListener('pointercancel', end);
 }
+
+// ---------- ลบสิ่งของ: paint over what should go, LaMa fills it in ----------
+const IP_MODEL_BYTES = 208056461;
+const ip = {
+  orig: null, cur: null, name: '', w: 0, h: 0,
+  strokes: [], hist: [], redo: [], outs: [], passes: 0,
+  tool: 'brush', size: +(localStorage.getItem('ipSize') || 40), fmt: localStorage.getItem('ipFmt') || 'png',
+  zoom: 1, busy: false, saved: null, space: false, pan: null, drawing: null,
+};
+const ipCtx = $('ipMask').getContext('2d');
+
+async function ipRefresh() {
+  document.querySelectorAll('#ipTool button').forEach((b) => b.classList.toggle('sel', b.dataset.v === ip.tool));
+  document.querySelectorAll('#ipFmt button').forEach((b) => b.classList.toggle('sel', b.dataset.v === ip.fmt));
+  $('ipSize').value = ip.size;
+  $('ipSizeV').textContent = ip.size + ' px';
+  $('ipUndo').disabled = !ip.hist.length;
+  $('ipRedo').disabled = !ip.redo.length;
+  $('ipClearMask').disabled = !ip.strokes.length;
+  $('ipGo').disabled = ip.busy || !ip.strokes.some((s) => s.mode === 'brush');
+  try {
+    const miss = await invoke('ip_missing');
+    $('ipNote').textContent = (miss > 0 ? `ครั้งแรกต้องโหลดโมเดล AI ~${Math.round(miss / 1048576)} MB (ครั้งเดียว) · ` : '')
+      + 'ลบคน ลายน้ำ ตัวหนังสือ วันที่บนรูป หรือสิ่งของที่เกะกะ · ส่วนที่ไม่ได้ระบายไม่ถูกแตะ คมเท่าเดิม · ทำงานในเครื่องนี้ทั้งหมด';
+  } catch { $('ipNote').textContent = ''; }
+}
+
+// title: the name to save under (pictures sent from other pages keep their picture's name)
+async function ipOpenPic(path, title) {
+  if (!path || !IMAGE_EXT.test(path)) return;
+  if (ip.busy) return;
+  if (ip.cur && ip.passes && !ip.saved) {
+    const yes = await askModal({ title: 'เปิดรูปใหม่?', icon: '🧽', ok: 'เปิดรูปใหม่', text: 'รูปที่ลบไว้ยังไม่ได้บันทึก ถ้าเปิดรูปใหม่ งานเดิมจะหายไป' });
+    if (!yes) return;
+  }
+  ip.outs.forEach((f) => invoke('ip_discard', { file: f }));
+  await invoke('ip_open', { path }).catch(() => {});
+  Object.assign(ip, { orig: path, cur: path, name: title || fileName(path), strokes: [], hist: [], redo: [], outs: [], passes: 0, saved: null });
+  const img = $('ipImg');
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('เปิดรูปไม่ได้')); img.src = fileSrc(path); }).catch((e) => {
+    showModal('เปิดรูปไม่ได้', 'ลองเลือกรูปอื่น', String(e.message || e), true);
+    throw e;
+  });
+  ip.w = img.naturalWidth; ip.h = img.naturalHeight;
+  $('ipMask').width = ip.w; $('ipMask').height = ip.h;
+  $('ipStart').classList.add('hidden');
+  $('ipEditor').classList.remove('hidden');
+  $('ipName').textContent = ip.name;
+  $('ipName').title = path;
+  $('ipOpen').classList.add('hidden');
+  ipMeta();
+  ipFit();
+  ipRedraw();
+  ipRefresh();
+}
+
+function ipMeta(extra) {
+  $('ipMeta').textContent = [`${ip.w}×${ip.h}`, ip.passes ? `ลบแล้ว ${ip.passes} รอบ` : 'ระบายสีแดงทับสิ่งที่จะลบ แล้วกด ✨ ลบเลย', extra].filter(Boolean).join(' · ');
+}
+
+function ipSetZoom(z, cx, cy) {
+  const view = $('ipView'), stage = $('ipStage');
+  const fit = Math.min((view.clientWidth - 24) / ip.w, (view.clientHeight - 24) / ip.h);
+  z = Math.min(8, Math.max(Math.min(fit, 0.05), z));
+  const r = stage.getBoundingClientRect();
+  const vr = view.getBoundingClientRect();
+  cx = cx == null ? vr.left + vr.width / 2 : cx;
+  cy = cy == null ? vr.top + vr.height / 2 : cy;
+  const ix = (cx - r.left) / ip.zoom, iy = (cy - r.top) / ip.zoom;
+  ip.zoom = z;
+  stage.style.width = ip.w * z + 'px';
+  stage.style.height = ip.h * z + 'px';
+  const r2 = stage.getBoundingClientRect();
+  view.scrollLeft += r2.left + ix * z - cx;
+  view.scrollTop += r2.top + iy * z - cy;
+}
+function ipFit() {
+  const view = $('ipView');
+  ip.zoom = 1;
+  ipSetZoom(Math.min((view.clientWidth - 24) / ip.w, (view.clientHeight - 24) / ip.h, 4));
+}
+
+function ipDrawStroke(s, from) {
+  const c = ipCtx;
+  c.save();
+  c.globalCompositeOperation = s.mode === 'eraser' ? 'destination-out' : 'source-over';
+  c.strokeStyle = c.fillStyle = '#ff3b30';
+  c.lineWidth = s.r * 2;
+  c.lineCap = c.lineJoin = 'round';
+  const p = s.pts;
+  if (p.length === 1) {
+    c.beginPath(); c.arc(p[0][0], p[0][1], s.r, 0, Math.PI * 2); c.fill();
+  } else {
+    c.beginPath();
+    const i0 = Math.max(0, (from || 0) - 1);
+    c.moveTo(p[i0][0], p[i0][1]);
+    for (let i = i0 + 1; i < p.length; i++) c.lineTo(p[i][0], p[i][1]);
+    c.stroke();
+  }
+  c.restore();
+}
+function ipRedraw() {
+  ipCtx.clearRect(0, 0, ip.w, ip.h);
+  ip.strokes.forEach((s) => ipDrawStroke(s));
+}
+
+const ipSnap = () => ({ img: ip.cur, strokes: ip.strokes.slice(), passes: ip.passes });
+function ipRestore(s) {
+  ip.strokes = s.strokes.slice();
+  ip.passes = s.passes;
+  if (s.img !== ip.cur) { ip.cur = s.img; $('ipImg').src = fileSrc(s.img); ip.saved = null; $('ipOpen').classList.add('hidden'); }
+  ipRedraw();
+  ipMeta();
+  ipRefresh();
+}
+function ipUndo() { if (ip.busy || !ip.hist.length) return; ip.redo.push(ipSnap()); ipRestore(ip.hist.pop()); }
+function ipRedoStep() { if (ip.busy || !ip.redo.length) return; ip.hist.push(ipSnap()); ipRestore(ip.redo.pop()); }
+function ipPush() { ip.hist.push(ipSnap()); if (ip.hist.length > 60) ip.hist.shift(); ip.redo = []; }
+
+{
+  const view = $('ipView'), stage = $('ipStage');
+  const at = (e) => { const r = stage.getBoundingClientRect(); return [(e.clientX - r.left) / ip.zoom, (e.clientY - r.top) / ip.zoom]; };
+  const cursor = (e) => {
+    const c = $('ipCursor'), wr = view.parentElement.getBoundingClientRect();
+    c.style.left = e.clientX - wr.left + 'px';
+    c.style.top = e.clientY - wr.top + 'px';
+    c.style.width = c.style.height = ip.size + 'px';
+    c.style.borderColor = ip.tool === 'eraser' ? '#7cc4ff' : '#fff';
+  };
+  view.addEventListener('contextmenu', (e) => e.preventDefault());
+  view.addEventListener('pointerdown', (e) => {
+    if (ip.busy || !ip.cur) return;
+    view.setPointerCapture(e.pointerId);
+    if (ip.space || e.button === 1 || e.button === 2) {
+      ip.pan = [e.clientX, e.clientY];
+      view.classList.add('panning');
+      return;
+    }
+    if (e.button !== 0) return;
+    ipPush();
+    const s = { mode: ip.tool, r: ip.size / ip.zoom / 2, pts: [at(e)] };
+    ip.strokes.push(s);
+    ip.drawing = s;
+    ipDrawStroke(s);
+  });
+  view.addEventListener('pointermove', (e) => {
+    cursor(e);
+    if (ip.pan) {
+      view.scrollLeft -= e.clientX - ip.pan[0];
+      view.scrollTop -= e.clientY - ip.pan[1];
+      ip.pan = [e.clientX, e.clientY];
+      return;
+    }
+    if (!ip.drawing) return;
+    const s = ip.drawing, p = at(e), q = s.pts[s.pts.length - 1];
+    if (Math.hypot(p[0] - q[0], p[1] - q[1]) < s.r * 0.15) return;
+    s.pts.push(p);
+    ipDrawStroke(s, s.pts.length - 1);
+  });
+  const end = () => {
+    if (ip.drawing) { ip.drawing = null; ipRefresh(); }
+    if (ip.pan) { ip.pan = null; view.classList.remove('panning'); }
+  };
+  view.addEventListener('pointerup', end);
+  view.addEventListener('pointercancel', end);
+  view.addEventListener('pointerenter', () => !ip.busy && $('ipCursor').classList.remove('hidden'));
+  view.addEventListener('pointerleave', () => $('ipCursor').classList.add('hidden'));
+  view.addEventListener('wheel', (e) => {
+    if (!ip.cur) return;
+    e.preventDefault();
+    ipSetZoom(ip.zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY);
+  }, { passive: false });
+  addEventListener('resize', () => { if (ip.cur && !$('pageIp').classList.contains('hidden')) ipSetZoom(ip.zoom); });
+}
+
+document.addEventListener('keydown', (e) => {
+  if ($('pageIp').classList.contains('hidden') || !ip.cur || !$('modal').classList.contains('hidden')) return;
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); ipUndo(); }
+  else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); ipRedoStep(); }
+  else if (e.ctrlKey || e.metaKey || e.altKey) return;
+  else if (e.code === 'Space') { e.preventDefault(); if (!ip.space) { ip.space = true; $('ipView').classList.add('pan'); } }
+  else if (k === 'b') ipTool('brush');
+  else if (k === 'e') ipTool('eraser');
+  else if (e.key === '[') ipSize(ip.size - Math.max(2, Math.round(ip.size * 0.15)));
+  else if (e.key === ']') ipSize(ip.size + Math.max(2, Math.round(ip.size * 0.15)));
+  else if (e.key === 'Enter') { e.preventDefault(); ipGo(); }
+});
+document.addEventListener('keyup', (e) => { if (e.code === 'Space') { ip.space = false; $('ipView').classList.remove('pan'); } });
+
+function ipTool(t) { ip.tool = t; ipRefresh(); }
+function ipSize(v) { ip.size = Math.min(300, Math.max(4, Math.round(v))); localStorage.setItem('ipSize', ip.size); ipRefresh(); }
+document.querySelectorAll('#ipTool button').forEach((b) => (b.onclick = () => ipTool(b.dataset.v)));
+document.querySelectorAll('#ipFmt button').forEach((b) => (b.onclick = () => { ip.fmt = b.dataset.v; localStorage.setItem('ipFmt', ip.fmt); ipRefresh(); }));
+$('ipSize').oninput = (e) => ipSize(+e.target.value);
+$('ipUndo').onclick = ipUndo;
+$('ipRedo').onclick = ipRedoStep;
+$('ipClearMask').onclick = () => { if (!ip.strokes.length || ip.busy) return; ipPush(); ip.strokes = []; ipRedraw(); ipRefresh(); };
+$('ipFit').onclick = ipFit;
+$('ipPick').onclick = async () => { const p = ((await invoke('pick_images')) || [])[0]; if (p) ipOpenPic(p); };
+$('ipOther').onclick = $('ipPick').onclick;
+{
+  const show = (on) => {
+    if (!ip.cur || ip.busy) return;
+    $('ipView').classList.toggle('orig', on);
+    $('ipImg').src = fileSrc(on ? ip.orig : ip.cur);
+  };
+  const b = $('ipOrig');
+  b.addEventListener('pointerdown', () => show(true));
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => b.addEventListener(ev, () => $('ipView').classList.contains('orig') && show(false)));
+}
+
+// the painted part as a black-and-white PNG (white = remove), picture-sized
+async function ipMaskPng() {
+  const c = new OffscreenCanvas(ip.w, ip.h), x = c.getContext('2d');
+  x.drawImage($('ipMask'), 0, 0);
+  x.globalCompositeOperation = 'source-in';
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, ip.w, ip.h);
+  x.globalCompositeOperation = 'destination-over';
+  x.fillStyle = '#000';
+  x.fillRect(0, 0, ip.w, ip.h);
+  return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+}
+
+function ipBusy(on, text, pct) {
+  ip.busy = on;
+  $('ipBusy').classList.toggle('hidden', !on);
+  if (text) $('ipBusyText').textContent = text;
+  $('ipBusyFill').parentElement.classList.toggle('hidden', pct == null);
+  $('ipBusyFill').style.width = (pct || 0) + '%';
+  state.ipJob = on ? { ip: true, state: 'working', title: ip.name } : null;
+  pushPresence();
+  ipRefresh();
+}
+listen('ip-pack', (e) => { if (ip.busy) ipBusy(true, `กำลังโหลดโมเดล AI (ครั้งแรก) ${Math.floor(e.payload)}%`, e.payload); });
+
+async function ipGo() {
+  if (ip.busy || !ip.cur || !ip.strokes.some((s) => s.mode === 'brush')) return;
+  const miss = await invoke('ip_missing').catch(() => 0);
+  if (miss > 0) {
+    const yes = await askModal({
+      title: 'ต้องโหลดโมเดลลบสิ่งของก่อน', icon: '⬇', ok: 'โหลดและเริ่ม',
+      text: 'ใช้ลบสิ่งของครั้งแรก ต้องโหลดโมเดล AI ก่อน โหลดครั้งเดียว ครั้งต่อไปใช้ได้ทันที',
+      detail: `ประมาณ ${Math.round(miss / 1048576)} MB`,
+    });
+    if (!yes) return;
+  }
+  ipBusy(true, 'กำลังลบและเติมให้เนียน…');
+  const t0 = performance.now();
+  try {
+    const bytes = await ipMaskPng();
+    const res = await invoke('ip_erase', bytes, { headers: { 'x-src': encodeURIComponent(ip.cur) } });
+    await new Promise((ok) => { const i = $('ipImg'); i.onload = ok; i.onerror = ok; i.src = fileSrc(res.out); });
+    ipPush();
+    ip.cur = res.out;
+    ip.outs.push(res.out);
+    ip.strokes = [];
+    ip.passes += 1;
+    ip.saved = null;
+    $('ipOpen').classList.add('hidden');
+    ipRedraw();
+    ipMeta([bgDevice(res.device), ((performance.now() - t0) / 1000).toFixed(1) + ' วิ'].filter(Boolean).join(' '));
+  } catch (e) {
+    showModal('ลบไม่สำเร็จ', 'ลองระบายใหม่อีกครั้ง', String(e), true);
+  } finally {
+    ipBusy(false);
+  }
+}
+$('ipGo').onclick = ipGo;
+
+$('ipSave').onclick = async () => {
+  if (!ip.cur || ip.busy) return;
+  const b = $('ipSave');
+  b.disabled = true; b.textContent = 'กำลังบันทึก…';
+  try {
+    const saved = await invoke('ip_save', { path: ip.cur, dir: state.settings.save_dir, name: ip.name || 'รูป', ext: ip.fmt });
+    ip.saved = saved;
+    $('ipOpen').classList.remove('hidden');
+    $('ipMeta').textContent = '✓ บันทึกแล้ว · ' + saved.split(/[\\/]/).pop();
+    $('ipMeta').title = saved;
+  } catch (e) {
+    showModal('บันทึกไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
+  } finally {
+    b.disabled = false; b.textContent = '⬇ บันทึกรูป';
+  }
+};
+$('ipOpen').onclick = () => ip.saved && invoke('open_in_explorer', { path: ip.saved });
 
 // ---------- แต่งพื้นหลัง: new background + crop, drawn on a canvas (what you see is what is saved) ----------
 const ED_COLORS = ['#ffffff', '#f1f1f1', '#111111', '#3b6fd8', '#1e88e5', '#d32f2f', '#ffb3c7', '#b8e994', '#ffe08a'];
@@ -2239,8 +2535,9 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], scaleHandlers = [];
+  const bgHandlers = [], scaleHandlers = [], ipHandlers = [];
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
+  let ipNext = 0, ipPack = /ip=ready/.test(location.search);
   let upNext = 1, upPack = /up=ready/.test(location.search), upChain = Promise.resolve();
   window.__demoSrc = {};
   window.__demoCut = {};
@@ -2316,7 +2613,7 @@ function devStub() {
   }
   return {
     core: {
-      invoke: async (cmd, args) => {
+      invoke: async (cmd, args, opts = {}) => {
         await new Promise((r) => setTimeout(r, 300));
         if (cmd === 'fetch_info') {
           if (!/^https?:/.test(args.url)) throw 'กรุณาวางลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://';
@@ -2369,6 +2666,29 @@ function devStub() {
         if (cmd === 'pick_images') return ['C:\\Users\\you\\Pictures\\แมวส้ม.jpg', 'C:\\Users\\you\\Pictures\\รองเท้า.png'].map((p, i) => demoPic(p, i));
         if (cmd === 'bg_paste') { const n = ++bgPasted, p = `C:\\Temp\\BossKung Downloader - ตัดพื้นหลัง\\รูปที่วาง ${n}.png`; window.__demoSrc[p] = URL.createObjectURL(new Blob([args])); return p; }
         if (cmd === 'bg_export') { window.__bgExport = args; return args.items.map((it) => args.dir + '\\' + it.name + ' (ตัดพื้นหลัง).png'); }
+        if (cmd === 'ip_missing') return ipPack ? 0 : 208056461;
+        if (cmd === 'ip_open' || cmd === 'ip_discard') return;
+        if (cmd === 'ip_save') return `${args.dir}\\${args.name} (ลบสิ่งของ).${args.ext}`;
+        if (cmd === 'ip_erase') {
+          if (!ipPack) { for (let p = 0; p <= 100; p += 20) { ipHandlers.forEach((h) => h({ payload: p })); await new Promise((r) => setTimeout(r, 150)); } ipPack = true; }
+          await new Promise((r) => setTimeout(r, 700));
+          const src = new URL(decodeURIComponent(opts.headers['x-src']) in window.__demoSrc ? window.__demoSrc[decodeURIComponent(opts.headers['x-src'])] : decodeURIComponent(opts.headers['x-src']), location.href).href;
+          const img = await createImageBitmap(await (await fetch(src)).blob());
+          const m = await createImageBitmap(new Blob([args]));
+          const c = new OffscreenCanvas(img.width, img.height), x = c.getContext('2d');
+          x.drawImage(img, 0, 0);
+          const blur = new OffscreenCanvas(img.width, img.height), bx = blur.getContext('2d');
+          bx.filter = 'blur(18px)'; bx.drawImage(img, 0, 0);
+          const mk = new OffscreenCanvas(img.width, img.height), mx = mk.getContext('2d');
+          mx.drawImage(m, 0, 0, img.width, img.height);
+          const md = mx.getImageData(0, 0, img.width, img.height), bd = bx.getImageData(0, 0, img.width, img.height), od = x.getImageData(0, 0, img.width, img.height);
+          for (let i = 0; i < od.data.length; i += 4) if (md.data[i] > 127) for (let k = 0; k < 3; k++) od.data[i + k] = bd.data[i + k];
+          x.putImageData(od, 0, 0);
+          const out = `C:\\Temp\\ลบสิ่งของ\\${++ipNext}.png`;
+          window.__demoSrc[out] = URL.createObjectURL(await c.convertToBlob({ type: 'image/png' }));
+          window.__ipMask = { bytes: args.byteLength, w: m.width, h: m.height };
+          return { out, device: 'Gpu', spots: 1 };
+        }
         if (cmd === 'up_missing') return upPack ? 0 : (args.kind === 'anime' ? 1253073 : 2444914) + 36e6;
         if (cmd === 'up_cancel') { stopped.add('u' + args.id); return; }
         if (cmd === 'up_discard') return;
@@ -2457,6 +2777,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : handlers).push(h); return () => {}; } },
   };
 }
