@@ -21,31 +21,23 @@ pub const EXTENSIONS: [&str; 10] = ["mp4", "mov", "mkv", "webm", "avi", "m4v", "
 pub enum Quality {
     K2,
     K4,
-    /// 1080p, constant 60 fps: what TikTok plays back as "1080p60"
-    P1080x60,
 }
 
 impl Quality {
     pub fn parse(s: &str) -> Quality {
-        match s {
-            "4k" => Quality::K4,
-            "1080p60" => Quality::P1080x60,
-            _ => Quality::K2,
-        }
+        if s == "4k" { Quality::K4 } else { Quality::K2 }
     }
     /// long side in pixels
     fn long(self) -> u32 {
         match self {
             Quality::K2 => 2560,
             Quality::K4 => 3840,
-            Quality::P1080x60 => 1920,
         }
     }
     fn label(self) -> &'static str {
         match self {
             Quality::K2 => "2K",
             Quality::K4 => "4K",
-            Quality::P1080x60 => "1080p60",
         }
     }
     /// (target, max) video bitrate in Mbit/s
@@ -53,7 +45,6 @@ impl Quality {
         match self {
             Quality::K2 => (24, 36),
             Quality::K4 => (50, 72),
-            Quality::P1080x60 => (20, 30),
         }
     }
 }
@@ -204,10 +195,7 @@ fn probe(tools: &Tools, file: &Path) -> Result<Info, String> {
 /// Long side = the quality's size, aspect kept, both sides even.
 pub fn target_size(w: u32, h: u32, q: Quality) -> (u32, u32) {
     let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(2);
-    let mut k = q.long() as f64 / w.max(h) as f64;
-    if q == Quality::P1080x60 {
-        k = k.min(1080.0 / w.min(h) as f64); // short side 1080 at most (a square clip is 1080×1080)
-    }
+    let k = q.long() as f64 / w.max(h) as f64;
     (even(w as f64 * k), even(h as f64 * k))
 }
 
@@ -277,17 +265,6 @@ pub fn encoder_args(e: Encoder, q: Quality, fps: f64) -> Vec<String> {
         a.extend(["-level".into(), "5.2".into()]);
     }
     a
-}
-
-/// The frame rate we write. 1080p60: a steady 60 when the clip has ~50 fps or more (phone clips
-/// wander around 59.x, and a wandering rate is what makes TikTok drop to 30); slower clips keep
-/// their own rate, because repeating frames would not make them any smoother.
-pub fn out_fps(info: &Info, q: Quality) -> (f64, bool) {
-    if q == Quality::P1080x60 && info.fps >= 47.0 {
-        (60.0, true)
-    } else {
-        (info.fps.min(60.0), false)
-    }
 }
 
 /// "out_time_us=12345678" -> 12.345678 s
@@ -376,11 +353,8 @@ fn run(tools: &Tools, job: &Job, running: &Running, report: &dyn Fn(Progress)) -
     let ffmpeg = tool(tools, "ffmpeg.exe")?;
     let enc = encoder(&ffmpeg);
     let (w, h) = target_size(info.width, info.height, job.quality);
-    let (fps, cfr60) = out_fps(&info, job.quality);
-    let mut detail = format!("{}×{} → {w}×{h} · {} fps · {}", info.width, info.height, fps.round(), clock(info.duration));
-    if job.quality == Quality::P1080x60 && !cfr60 {
-        detail.push_str(&format!(" · ต้นฉบับ {} fps ทำเป็น 60 จริงไม่ได้", info.fps.round()));
-    }
+    let fps = info.fps.min(60.0);
+    let detail = format!("{}×{} → {w}×{h} · {} fps · {}", info.width, info.height, fps.round(), clock(info.duration));
     report(Progress { state: "working".into(), pct: Some(0.0), device: Some(enc.label().into()), detail: Some(detail.clone()), size_in: Some(size_in), ..Default::default() });
 
     let dir = Path::new(&job.dir);
@@ -390,12 +364,7 @@ fn run(tools: &Tools, job: &Job, running: &Running, report: &dyn Fn(Progress)) -
 
     let mut c = hidden(ffmpeg);
     c.args(["-hide_banner", "-nostats", "-v", "error", "-y", "-i"]).arg(src);
-    c.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &video_filter(&info, job.quality)]);
-    if cfr60 {
-        c.args(["-fps_mode", "cfr", "-r", "60"]);
-    } else {
-        c.args(["-fpsmax", "60"]);
-    }
+    c.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &video_filter(&info, job.quality), "-fpsmax", "60"]);
     c.args(encoder_args(enc, job.quality, fps));
     c.args(["-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2"]);
     c.args(["-movflags", "+faststart", "-map_metadata", "0", "-f", "mp4", "-progress", "pipe:1"]).arg(&part);
@@ -450,10 +419,6 @@ mod tests {
         assert_eq!(target_size(1080, 1920, Quality::K4), (2160, 3840));
         assert_eq!(target_size(1920, 1080, Quality::K4), (3840, 2160));
         assert_eq!(target_size(720, 1280, Quality::K2), (1440, 2560));
-        assert_eq!(target_size(1080, 1920, Quality::P1080x60), (1080, 1920));
-        assert_eq!(target_size(2160, 3840, Quality::P1080x60), (1080, 1920));
-        assert_eq!(target_size(1920, 1080, Quality::P1080x60), (1920, 1080));
-        assert_eq!(target_size(1440, 1440, Quality::P1080x60), (1080, 1080));
         let (w, h) = target_size(886, 1920, Quality::K2);
         assert!(w % 2 == 0 && h == 2560, "{w}x{h}");
     }
@@ -468,16 +433,6 @@ mod tests {
         assert!((i.fps - 29.97).abs() < 0.01 && i.audio && i.duration == 42.5);
         let cover_only = r#"{"streams":[{"codec_type":"video","width":500,"height":500,"disposition":{"attached_pic":1}}],"format":{}}"#;
         assert!(parse_probe(cover_only).is_err());
-    }
-
-    #[test]
-    fn steady_60_only_for_fast_clips() {
-        let i = |fps| Info { width: 1080, height: 1920, duration: 1.0, fps, audio: true };
-        assert_eq!(out_fps(&i(59.94), Quality::P1080x60), (60.0, true));
-        assert_eq!(out_fps(&i(50.0), Quality::P1080x60), (60.0, true));
-        assert_eq!(out_fps(&i(29.97), Quality::P1080x60), (29.97, false));
-        assert_eq!(out_fps(&i(120.0), Quality::K4), (60.0, false));
-        assert_eq!(Quality::parse("1080p60"), Quality::P1080x60);
     }
 
     #[test]
@@ -516,20 +471,6 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        let src60 = d.join("60fps.mp4");
-        let ok = hidden(bin.join("ffmpeg.exe"))
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=60000/1001:d=3", "-f", "lavfi", "-i", "sine=d=3", "-shortest", "-c:v", "libx264", "-c:a", "aac"])
-            .arg(&src60)
-            .status()
-            .unwrap();
-        assert!(ok.success());
-        let job = Job { id: 2, path: src60.to_string_lossy().into(), quality: Quality::P1080x60, dir: d.to_string_lossy().into() };
-        let p = run(&tools, &job, &Arc::new(Mutex::new(None)), &|_| {}).unwrap();
-        let out = PathBuf::from(p.out.unwrap());
-        let info = probe(&tools, &out).unwrap();
-        println!("1080p60 -> {}x{} {:.3} fps {:.2}s, {} KB", info.width, info.height, info.fps, info.duration, p.size_out.unwrap() / 1024);
-        assert_eq!((info.width, info.height), (1080, 1920));
-        assert!((info.fps - 60.0).abs() < 0.01, "{}", info.fps);
         for q in [Quality::K2, Quality::K4] {
             let job = Job { id: 1, path: src.to_string_lossy().into(), quality: q, dir: d.to_string_lossy().into() };
             let t = std::time::Instant::now();
