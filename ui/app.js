@@ -1604,6 +1604,7 @@ function addBgJob(id, path) {
     const el = $('bgTpl').content.firstElementChild.cloneNode(true);
     j = { id, el, bg: true, state: 'queued' };
     el.querySelector('.act-save').onclick = () => bgSave([j]);
+    el.querySelector('.act-edit').onclick = () => openEditor(j);
     el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.saved });
     el.querySelector('.act-remove').onclick = () => removeBgJob(j);
     const view = el.querySelector('.bg-view');
@@ -1652,6 +1653,7 @@ function setBgState(j, ev) {
   const fill = el.querySelector('.fill');
   fill.style.width = (ev.pct != null ? ev.pct : 0) + '%';
   el.querySelector('.act-save').disabled = ev.state !== 'done';
+  el.querySelector('.act-edit').disabled = ev.state !== 'done';
   el.querySelector('.act-remove').title = ['queued', 'pack', 'working'].includes(ev.state) ? 'ยกเลิก' : 'ลบออกจากรายการ';
   const meta = el.querySelector('.bg-meta');
   switch (ev.state) {
@@ -1735,6 +1737,261 @@ document.addEventListener('paste', async (e) => {
   }
   bgAdd(paths);
 });
+
+// ---------- แต่งพื้นหลัง: new background + crop, drawn on a canvas (what you see is what is saved) ----------
+const ED_COLORS = ['#ffffff', '#f1f1f1', '#111111', '#3b6fd8', '#1e88e5', '#d32f2f', '#ffb3c7', '#b8e994', '#ffe08a'];
+const ED_GRADS = [['#ff9a8b', '#ff6a88'], ['#ffecd2', '#fcb69f'], ['#a18cd1', '#fbc2eb'], ['#84fab0', '#8fd3f4'], ['#a6c1ee', '#fbc2eb'], ['#30cfd0', '#330867'], ['#2b5876', '#4e4376'], ['#f6d365', '#fda085']];
+// id: ID photos at 300 dpi
+const ED_SIZES = [
+  { k: 'orig', label: 'เท่าเดิม', sub: 'ขนาดรูปต้นฉบับ' },
+  { k: '1:1', label: 'สี่เหลี่ยม 1:1', sub: 'โปรไฟล์ · โพสต์', r: 1 },
+  { k: '4:5', label: 'แนวตั้ง 4:5', sub: 'โพสต์ IG / FB', r: 4 / 5 },
+  { k: '9:16', label: 'สตอรี่ 9:16', sub: 'TikTok · Reels', r: 9 / 16 },
+  { k: '16:9', label: 'แนวนอน 16:9', sub: 'หน้าปกคลิป', r: 16 / 9 },
+  { k: 'id1', label: 'ติดบัตร 1 นิ้ว', sub: '2.5×3 ซม. · 300 dpi', r: 2.5 / 3, px: [295, 354] },
+  { k: 'id15', label: 'ติดบัตร 1.5 นิ้ว', sub: '3×4 ซม. · 300 dpi', r: 3 / 4, px: [354, 472] },
+];
+const ed = {
+  job: null, src: null, cut: null, bgImg: null, W: 0, H: 0, box: null,
+  kind: localStorage.getItem('edKind') || 'color', color: localStorage.getItem('edColor') || '#ffffff',
+  grad: JSON.parse(localStorage.getItem('edGrad') || 'null') || ED_GRADS[0], blur: 40,
+  size: 'orig', zoom: 100, base: 0, cx: 0, cy: 0, fmt: localStorage.getItem('edFmt') || 'png',
+};
+
+async function loadBitmap(path) {
+  const buf = await invoke('bg_read', { path });
+  return createImageBitmap(new Blob([buf]));
+}
+
+// the subject's box (alpha > 50%), in picture pixels
+function subjectBox(img) {
+  const k = Math.min(1, 512 / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const c = new OffscreenCanvas(w, h), g = c.getContext('2d');
+  g.drawImage(img, 0, 0, w, h);
+  const a = g.getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (a[(y * w + x) * 4 + 3] > 128) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return { x: 0, y: 0, w: img.width, h: img.height };
+  return { x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: (y1 - y0 + 1) / k };
+}
+
+const edSize = () => ED_SIZES.find((s) => s.k === ed.size) || ED_SIZES[0];
+const edRatio = () => edSize().r || ed.W / ed.H;
+const edFw = () => ed.base * 100 / ed.zoom;
+
+// where the frame starts for this size: the whole picture, the subject, or head and shoulders
+function edFrame() {
+  const s = edSize(), b = ed.box;
+  ed.zoom = 100;
+  if (!s.r) { ed.base = ed.W; ed.cx = ed.W / 2; ed.cy = ed.H / 2; return; }
+  if (s.px) {
+    ed.base = b.w * 1.3;
+    const fh = ed.base / s.r;
+    ed.cx = b.x + b.w / 2;
+    ed.cy = b.y - fh * 0.1 + fh / 2;
+    edKeepCutEdges();
+    return;
+  }
+  ed.base = Math.max(b.w * 1.15, b.h * 1.12 * s.r);
+  ed.cx = b.x + b.w / 2; ed.cy = b.y + b.h / 2;
+  edKeepCutEdges();
+}
+
+// a subject that runs off the picture (legs, arms) keeps running off the frame, not ending in mid-air
+function edKeepCutEdges() {
+  const b = ed.box, fw = ed.base, fh = fw / edRatio(), m = 0.01 * Math.max(ed.W, ed.H);
+  const L = b.x <= m, R = b.x + b.w >= ed.W - m, B = b.y + b.h >= ed.H - m;
+  if (B && ed.cy + fh / 2 > ed.H) ed.cy = ed.H - fh / 2;
+  if (L && !R && ed.cx - fw / 2 < 0) ed.cx = fw / 2;
+  if (R && !L && ed.cx + fw / 2 > ed.W) ed.cx = ed.W - fw / 2;
+}
+
+function edOutSize() {
+  const s = edSize();
+  if (s.px) return s.px;
+  let w = edFw(), h = w / edRatio();
+  const k = Math.min(1, 6000 / Math.max(w, h));
+  return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+}
+
+function edDraw(g, w, h, forSave) {
+  const fw = edFw(), s = w / fw, ox = w / 2 - ed.cx * s, oy = h / 2 - ed.cy * s;
+  g.save();
+  g.clearRect(0, 0, w, h);
+  if (forSave && ed.fmt === 'jpg' && ed.kind === 'none') { g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h); }
+  if (ed.kind === 'color') { g.fillStyle = ed.color; g.fillRect(0, 0, w, h); }
+  else if (ed.kind === 'grad') {
+    const gr = g.createLinearGradient(0, 0, w * 0.35, h);
+    gr.addColorStop(0, ed.grad[0]); gr.addColorStop(1, ed.grad[1]);
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  } else if (ed.kind === 'image' && ed.bgImg) {
+    const k = Math.max(w / ed.bgImg.width, h / ed.bgImg.height);
+    g.drawImage(ed.bgImg, (w - ed.bgImg.width * k) / 2, (h - ed.bgImg.height * k) / 2, ed.bgImg.width * k, ed.bgImg.height * k);
+  } else if (ed.kind === 'blur') {
+    const px = (ed.blur / 100) * 0.035 * Math.max(ed.W, ed.H); // in picture pixels
+    // lined up with the subject where it can be, but always covering the whole frame (no empty edges)
+    const pad = 3 * px * s, k = Math.max(s, (w + 2 * pad) / ed.W, (h + 2 * pad) / ed.H);
+    const ww = ed.W * k, hh = ed.H * k;
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const bx = clamp(ox + (ed.W * s - ww) / 2, w + pad - ww, -pad), by = clamp(oy + (ed.H * s - hh) / 2, h + pad - hh, -pad);
+    g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+    g.filter = `blur(${px * s}px)`;
+    g.drawImage(ed.src, bx, by, ww, hh);
+    g.filter = 'none';
+  }
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(ed.cut, ox, oy, ed.W * s, ed.H * s);
+  g.restore();
+}
+
+function edRender() {
+  const stage = $('edStage'), cv = $('edCanvas');
+  const r = edRatio();
+  const maxW = stage.clientWidth - 24, maxH = stage.clientHeight - 40;
+  let w = maxW, h = w / r;
+  if (h > maxH) { h = maxH; w = h * r; }
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = Math.round(w) + 'px'; cv.style.height = Math.round(h) + 'px';
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  edDraw(cv.getContext('2d'), cv.width, cv.height, false);
+  const [ow, oh] = edOutSize();
+  $('edOut').textContent = `ได้รูป ${ow}×${oh} px · ${ed.fmt.toUpperCase()}${ed.fmt === 'jpg' && ed.kind === 'none' ? ' (JPG ไม่มีพื้นใส ใช้พื้นขาวแทน)' : ''}`;
+  $('edZoomV').textContent = ed.zoom + '%';
+  $('edZoom').value = ed.zoom;
+}
+
+function edUI() {
+  document.querySelectorAll('#edKind button').forEach((b) => b.classList.toggle('sel', b.dataset.k === ed.kind));
+  document.querySelectorAll('#edFmt button').forEach((b) => b.classList.toggle('sel', b.dataset.f === ed.fmt));
+  const box = $('edOpts');
+  box.replaceChildren();
+  const sw = (bg, sel, on) => { const b = Object.assign(document.createElement('button'), { className: 'ed-sw' + (sel ? ' sel' : '') }); b.style.background = bg; b.onclick = on; box.appendChild(b); };
+  if (ed.kind === 'color') {
+    ED_COLORS.forEach((c) => sw(c, c === ed.color, () => edSet({ color: c })));
+    const pick = Object.assign(document.createElement('input'), { type: 'color', value: ed.color, title: 'เลือกสีเอง' });
+    pick.oninput = () => edSet({ color: pick.value }, true);
+    box.appendChild(pick);
+    box.appendChild(Object.assign(document.createElement('span'), { className: 'ed-note', textContent: 'รูปติดบัตรนิยมพื้นขาวหรือฟ้า' }));
+  } else if (ed.kind === 'grad') {
+    ED_GRADS.forEach((gc) => sw(`linear-gradient(160deg, ${gc[0]}, ${gc[1]})`, gc.join() === ed.grad.join(), () => edSet({ grad: gc })));
+  } else if (ed.kind === 'image') {
+    const b = Object.assign(document.createElement('button'), { className: 'ghost small', textContent: ed.bgImg ? 'เปลี่ยนรูปพื้นหลัง…' : 'เลือกรูปพื้นหลัง…' });
+    b.onclick = edPickBg;
+    box.appendChild(b);
+    if (!ed.bgImg) box.appendChild(Object.assign(document.createElement('span'), { className: 'ed-note', textContent: 'รูปจะขยายให้เต็มกรอบอัตโนมัติ' }));
+  } else if (ed.kind === 'blur') {
+    const r = Object.assign(document.createElement('input'), { type: 'range', min: 5, max: 100, value: ed.blur });
+    r.oninput = () => { ed.blur = +r.value; edRender(); };
+    box.append(Object.assign(document.createElement('span'), { className: 'ed-note', textContent: 'ความเบลอของพื้นหลังเดิม' }), r);
+  }
+  const sizes = $('edSizes');
+  sizes.replaceChildren();
+  for (const s of ED_SIZES) {
+    const b = document.createElement('button');
+    b.className = 'ed-size' + (s.k === ed.size ? ' sel' : '');
+    b.append(s.label, Object.assign(document.createElement('small'), { textContent: s.sub }));
+    b.onclick = () => { ed.size = s.k; edFrame(); edUI(); };
+    sizes.appendChild(b);
+  }
+  edRender();
+}
+
+function edSet(o, keepUI) {
+  Object.assign(ed, o);
+  if (o.color) localStorage.setItem('edColor', ed.color);
+  if (o.grad) localStorage.setItem('edGrad', JSON.stringify(ed.grad));
+  keepUI ? edRender() : edUI();
+}
+
+async function edPickBg() {
+  const p = ((await invoke('pick_images')) || [])[0];
+  if (!p) return;
+  try { ed.bgImg = await loadBitmap(p); edUI(); }
+  catch (e) { showModal('เปิดรูปไม่ได้', 'ลองรูปอื่น', String(e), true); }
+}
+
+async function openEditor(j) {
+  if (j.state !== 'done') return;
+  const btn = j.el.querySelector('.act-edit');
+  btn.disabled = true;
+  try {
+    const [src, cut] = await Promise.all([loadBitmap(j.path), loadBitmap(j.out)]);
+    Object.assign(ed, { job: j, src, cut, W: cut.width, H: cut.height, box: subjectBox(cut) });
+  } catch (e) {
+    showModal('เปิดตัวแต่งพื้นหลังไม่ได้', 'ลองใหม่อีกครั้ง', String(e), true);
+    return;
+  } finally { btn.disabled = false; }
+  if (ed.kind === 'image' && !ed.bgImg) ed.kind = 'color';
+  $('edName').textContent = j.title || '';
+  $('edDlg').classList.remove('hidden');
+  edFrame();
+  edUI();
+}
+const closeEditor = () => { $('edDlg').classList.add('hidden'); };
+
+document.querySelectorAll('#edKind button').forEach((b) => (b.onclick = () => {
+  ed.kind = b.dataset.k;
+  localStorage.setItem('edKind', ed.kind);
+  edUI();
+  if (ed.kind === 'image' && !ed.bgImg) edPickBg();
+}));
+document.querySelectorAll('#edFmt button').forEach((b) => (b.onclick = () => { ed.fmt = b.dataset.f; localStorage.setItem('edFmt', ed.fmt); edUI(); }));
+$('edZoom').oninput = () => { ed.zoom = +$('edZoom').value; edRender(); };
+$('edReset').onclick = () => { edFrame(); edRender(); };
+$('edCancel').onclick = closeEditor;
+$('edDlg').addEventListener('click', (e) => { if (e.target === $('edDlg')) closeEditor(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('edDlg').classList.contains('hidden')) closeEditor(); });
+window.addEventListener('resize', () => { if (!$('edDlg').classList.contains('hidden')) edRender(); });
+{
+  const cv = $('edCanvas');
+  let last = null;
+  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); last = [e.clientX, e.clientY]; });
+  cv.addEventListener('pointermove', (e) => {
+    if (!last) return;
+    const k = edFw() / cv.clientWidth; // picture pixels per screen pixel
+    ed.cx -= (e.clientX - last[0]) * k;
+    ed.cy -= (e.clientY - last[1]) * k;
+    last = [e.clientX, e.clientY];
+    edRender();
+  });
+  const up = () => (last = null);
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    ed.zoom = Math.round(Math.min(300, Math.max(30, ed.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08))));
+    edRender();
+  }, { passive: false });
+}
+
+$('edSave').onclick = async () => {
+  const j = ed.job, go = $('edSave');
+  const [w, h] = edOutSize();
+  go.disabled = true; go.textContent = 'กำลังบันทึก…';
+  try {
+    const c = new OffscreenCanvas(w, h);
+    edDraw(c.getContext('2d'), w, h, true);
+    const blob = await c.convertToBlob(ed.fmt === 'jpg' ? { type: 'image/jpeg', quality: 0.95 } : { type: 'image/png' });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const path = await invoke('bg_save_edited', bytes, {
+      headers: { 'x-dir': encodeURIComponent(state.settings.save_dir), 'x-name': encodeURIComponent(j.title || 'รูป'), 'x-ext': ed.fmt },
+    });
+    closeEditor();
+    j.saved = path;
+    j.el.classList.add('saved');
+    j.el.querySelector('.act-open').classList.remove('hidden');
+    j.el.querySelector('.bg-meta').textContent = '✓ บันทึกแล้ว · ' + path.split(/[\\/]/).pop();
+    j.el.querySelector('.bg-meta').title = path;
+    showModal('บันทึกรูปแล้ว', `${w}×${h} px · ${ed.fmt.toUpperCase()}`, path);
+  } catch (e) {
+    showModal('บันทึกรูปไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
+  } finally {
+    go.disabled = false; go.textContent = '⬇ บันทึกรูป';
+  }
+};
 
 // Space = play / pause the timeline you used last (on the แยกเสียง page, not while typing)
 document.addEventListener('keydown', (e) => {
@@ -1902,6 +2159,8 @@ function devStub() {
         if (cmd === 'pick_images') return ['C:\\Users\\you\\Pictures\\แมวส้ม.jpg', 'C:\\Users\\you\\Pictures\\รองเท้า.png'].map((p, i) => demoPic(p, i));
         if (cmd === 'bg_paste') { const n = ++bgPasted, p = `C:\\Temp\\BossKung Downloader - ตัดพื้นหลัง\\รูปที่วาง ${n}.png`; window.__demoSrc[p] = URL.createObjectURL(new Blob([args])); return p; }
         if (cmd === 'bg_export') { window.__bgExport = args; return args.items.map((it) => args.dir + '\\' + it.name + ' (ตัดพื้นหลัง).png'); }
+        if (cmd === 'bg_read') { const u = window.__demoSrc[args.path]; if (!u) throw 'ไม่พบรูป'; return (await fetch(u)).arrayBuffer(); }
+        if (cmd === 'bg_save_edited') { window.__edSave = { bytes: args.byteLength }; return stubSettings.save_dir + '\\รูป (แต่งพื้นหลัง).png'; }
         if (cmd === 'bg_discard') { (window.__bgDiscarded = window.__bgDiscarded || []).push(args.file); return; }
         if (cmd === 'bg_cancel') { stopped.add('b' + args.id); return; }
         if (cmd === 'bg_start') {

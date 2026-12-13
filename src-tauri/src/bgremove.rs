@@ -331,6 +331,30 @@ pub fn export(items: &[ExportItem], dir: &str) -> Result<Vec<String>, String> {
     Ok(saved)
 }
 
+/// A picture's bytes for the background editor's canvas (pictures only, at most 200 MB).
+pub fn read_picture(path: &str) -> Result<Vec<u8>, String> {
+    let p = Path::new(path);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !EXTENSIONS.contains(&ext.as_str()) {
+        return Err("ไม่ใช่ไฟล์รูปภาพ".into());
+    }
+    let len = std::fs::metadata(p).map_err(|e| format!("เปิดรูปไม่ได้: {e}"))?.len();
+    if len > 200 << 20 {
+        return Err("รูปใหญ่เกินไป".into());
+    }
+    std::fs::read(p).map_err(|e| format!("เปิดรูปไม่ได้: {e}"))
+}
+
+/// Saves the edited picture as "<name> (แต่งพื้นหลัง).<ext>" in `dir` (never over a file).
+pub fn save_edited(data: &[u8], dir: &str, name: &str, ext: &str) -> Result<String, String> {
+    let ext = if ext == "jpg" { "jpg" } else { "png" };
+    let dir = Path::new(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
+    let to = unique_file(dir, &format!("{} (แต่งพื้นหลัง)", safe_file_name(name)), ext);
+    std::fs::write(&to, data).map_err(|e| format!("บันทึกรูปไม่ได้: {e}"))?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
 /// Removes a file from the work folder (never anything outside it).
 pub fn discard(file: &str) {
     if let (Ok(r), Ok(f)) = (work_root().canonicalize(), Path::new(file).canonicalize()) {
@@ -398,6 +422,22 @@ mod tests {
         let i = 5 * w + 19; // a half-transparent pixel: pink in the photo, red underneath
         assert!(img[1][i] > 0.4);
         assert!(f[0][i] > 0.9 && f[1][i] < 0.2 && f[2][i] < 0.2, "{} {} {}", f[0][i], f[1][i], f[2][i]);
+    }
+
+    #[test]
+    fn editor_reads_only_pictures_and_saves_beside() {
+        let d = std::env::temp_dir().join(format!("bk-bg-ed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("secret.txt"), b"x").unwrap();
+        assert!(read_picture(d.join("secret.txt").to_str().unwrap()).is_err());
+        let a = save_edited(b"png", d.to_str().unwrap(), "รูป", "png").unwrap();
+        let b = save_edited(b"jpg", d.to_str().unwrap(), "รูป", "jpg").unwrap();
+        let c = save_edited(b"png", d.to_str().unwrap(), "รูป", "exe").unwrap();
+        assert!(a.ends_with("รูป (แต่งพื้นหลัง).png") && b.ends_with("รูป (แต่งพื้นหลัง).jpg"), "{a} {b}");
+        assert!(c.ends_with("รูป (แต่งพื้นหลัง) (2).png"), "{c}");
+        assert_eq!(read_picture(&a).unwrap(), b"png");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

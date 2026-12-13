@@ -294,6 +294,7 @@
       <div class="bg-foot">
         <div class="bg-info"><div class="bg-name"></div><div class="bg-meta muted"></div></div>
         <button class="ghost small act-open hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
+        <button class="ghost small act-edit" disabled title="เปลี่ยนพื้นหลัง / ครอปรูป">🎨 แต่ง</button>
         <button class="primary small act-save" disabled>⬇ PNG</button>
         <button class="ghost small act-remove" title="ลบออกจากรายการ">✕</button>
       </div>
@@ -414,6 +415,36 @@
       <ul id="depsList" class="deps-list"></ul>
       <p id="depsNote" class="deps-note muted"></p>
       <button id="depsFix" class="primary">ดาวน์โหลดส่วนที่ขาด</button>
+    </div>
+  </div>
+
+  <div id="edDlg" class="modal-back hidden">
+    <div class="modal ed-modal" role="dialog" aria-modal="true" aria-labelledby="edHead">
+      <div class="ed-head"><h2 id="edHead">🎨 แต่งพื้นหลัง</h2><span id="edName" class="muted"></span></div>
+      <div class="ed-body">
+        <div id="edStage" class="ed-stage">
+          <canvas id="edCanvas" class="checker"></canvas>
+          <span class="ed-tip">ลากเพื่อเลื่อน · ลูกกลิ้งเมาส์เพื่อซูม</span>
+        </div>
+        <div class="ed-side">
+          <div class="ed-k">พื้นหลัง</div>
+          <div id="edKind" class="ed-seg">
+            <button data-k="none">ใส</button><button data-k="color">สีพื้น</button><button data-k="grad">ไล่สี</button><button data-k="image">รูปภาพ</button><button data-k="blur" title="เบลอพื้นหลังเดิม">เบลอ</button>
+          </div>
+          <div id="edOpts" class="ed-opts"></div>
+          <div class="ed-k">ขนาดรูป</div>
+          <div id="edSizes" class="ed-sizes"></div>
+          <div class="ed-k">ขนาดคนในรูป <b id="edZoomV"></b> <button id="edReset" class="link">จัดกลางใหม่</button></div>
+          <input id="edZoom" type="range" min="30" max="300" value="100">
+          <div class="ed-k">ชนิดไฟล์</div>
+          <div id="edFmt" class="ed-seg"><button data-f="png">PNG</button><button data-f="jpg">JPG</button></div>
+          <small id="edOut" class="muted ed-out"></small>
+        </div>
+      </div>
+      <div class="modal-acts">
+        <button id="edCancel" class="ghost">ยกเลิก</button>
+        <button id="edSave" class="primary">⬇ บันทึกรูป</button>
+      </div>
     </div>
   </div>
 

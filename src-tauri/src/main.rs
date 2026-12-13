@@ -309,6 +309,46 @@ async fn bg_export(items: Vec<bgremove::ExportItem>, dir: String) -> Result<Vec<
     tauri::async_runtime::spawn_blocking(move || bgremove::export(&items, &dir)).await.map_err(|e| e.to_string())?
 }
 
+/// A picture's bytes (raw response), so the editor's canvas can draw and export it.
+#[tauri::command]
+async fn bg_read(path: String) -> Result<tauri::ipc::Response, String> {
+    let data = tauri::async_runtime::spawn_blocking(move || bgremove::read_picture(&path)).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// The edited picture as the raw body; folder, name and type in headers (URI-encoded).
+#[tauri::command]
+async fn bg_save_edited(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("ไม่ได้รับรูป".into());
+    };
+    let header = |k: &str| -> String {
+        let v = request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+        percent_decode(v)
+    };
+    let (dir, name, ext, data) = (header("x-dir"), header("x-name"), header("x-ext"), data.clone());
+    tauri::async_runtime::spawn_blocking(move || bgremove::save_edited(&data, &dir, &name, &ext)).await.map_err(|e| e.to_string())?
+}
+
+/// Undoes encodeURIComponent (headers carry only ASCII).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[tauri::command]
 fn bg_discard(file: String) {
     bgremove::discard(&file);
@@ -394,6 +434,8 @@ fn main() {
             bg_paste,
             bg_export,
             bg_discard,
+            bg_read,
+            bg_save_edited,
             start_download,
             cancel_download,
             tool_status,
@@ -426,4 +468,14 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running BossKung Downloader");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn decodes_uri_components() {
+        assert_eq!(super::percent_decode("%E0%B8%A3%E0%B8%B9%E0%B8%9B%201"), "รูป 1");
+        assert_eq!(super::percent_decode("C%3A%5CUsers%5Cyou"), "C:\\Users\\you");
+        assert_eq!(super::percent_decode("50%"), "50%");
+    }
 }
