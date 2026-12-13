@@ -533,12 +533,12 @@ button.link:hover { text-decoration: underline; background: none; }
 .bg-card.working .bg-before, .bg-card.queued .bg-before, .bg-card.pack .bg-before { filter: brightness(.55) saturate(.7); }
 .bg-beam {
   position: absolute; top: 0; bottom: 0; left: -45%; width: 45%;
-  background: linear-gradient(90deg, transparent 0%, rgba(124, 92, 255, .12) 45%, rgba(124, 92, 255, .55) 82%, rgba(76, 140, 255, .85) 96%, rgba(150, 230, 255, .95) 100%);
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 90, 60, .12) 45%, rgba(255, 90, 60, .5) 80%, rgba(255, 140, 60, .85) 95%, rgba(255, 215, 150, .95) 100%);
   mix-blend-mode: screen; animation: bg-scan 2.2s cubic-bezier(.45, .05, .55, .95) infinite;
 }
 .bg-beam::after { /* the bright leading edge */
   content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 2px;
-  background: #d8f4ff; box-shadow: 0 0 12px 3px rgba(120, 200, 255, .9), 0 0 30px 8px rgba(124, 92, 255, .6);
+  background: #fff1dc; box-shadow: 0 0 12px 3px rgba(255, 170, 90, .9), 0 0 30px 8px rgba(255, 90, 60, .6);
 }
 @keyframes bg-scan { from { left: -45%; } to { left: 100%; } }
 .bg-spin { display: none; }
@@ -546,17 +546,17 @@ button.link:hover { text-decoration: underline; background: none; }
   left: 0; right: 0; bottom: 14px; width: max-content; margin: 0 auto; padding: 6px 16px 6px 8px;
   display: flex; align-items: center; gap: 9px; border-radius: 99px; pointer-events: none;
   background: rgba(14, 16, 26, .78); backdrop-filter: blur(6px);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(150, 140, 255, .25);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(255, 140, 80, .3);
 }
 .bg-card.working .bg-wait .bar { display: none; }
 .bg-card.working .bg-spin {
   display: block; width: 28px; height: 28px; border-radius: 50%; position: relative; flex: none;
-  background: conic-gradient(from 0deg, #7c5cff, #4c8cff, rgba(76, 140, 255, 0) 70%); animation: bg-spin 1s linear infinite;
+  background: conic-gradient(from 0deg, #ff5a3c, #ff9a3c, rgba(255, 154, 60, 0) 70%); animation: bg-spin 1s linear infinite;
   -webkit-mask: radial-gradient(circle, transparent 9px, #000 10px); mask: radial-gradient(circle, transparent 9px, #000 10px);
 }
 @keyframes bg-spin { to { transform: rotate(360deg); } }
 .bg-card.working .bg-status {
-  font-size: 14px; font-weight: 700; background: linear-gradient(90deg, #a78bff, #5aa8ff, #a78bff); background-size: 200% 100%;
+  font-size: 14px; font-weight: 700; background: linear-gradient(90deg, #ff7a50, #ffc078, #ff7a50); background-size: 200% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: bg-shine 2s linear infinite;
 }
 @keyframes bg-shine { to { background-position: -200% 0; } }
