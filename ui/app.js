@@ -1748,6 +1748,7 @@ document.addEventListener('paste', async (e) => {
 // ---------- TikTok คมชัด: re-encode at 2K / 4K so TikTok's own compression keeps more ----------
 state.ttJobs = new Map();
 let ttQuality = localStorage.getItem('ttQuality') || '2k';
+const TT_LABEL = { '2k': '2K', '4k': '4K', '1080p60': '1080p60' };
 const fmtMB = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' MB');
 
 function ttRefresh() {
@@ -1773,7 +1774,7 @@ async function ttAdd(paths) {
     j.title = fileName(p); j.q = q; j.path = p;
     j.el.querySelector('.job-title').textContent = j.title;
     j.el.querySelector('.job-title').title = p;
-    j.el.querySelector('.tt-badge span').textContent = q.toUpperCase();
+    j.el.querySelector('.tt-badge span').textContent = TT_LABEL[q] || q;
     ttApply(j, j.last || { state: 'queued' });
   }
 }
@@ -1803,7 +1804,7 @@ function ttApply(j, ev) {
   st.classList.remove('err');
   switch (ev.state) {
     case 'queued': fill.style.width = '0%'; st.textContent = 'รอคิว…'; break;
-    case 'working': fill.style.width = (ev.pct || 0).toFixed(1) + '%'; st.textContent = `กำลังทำคลิป ${j.q ? j.q.toUpperCase() : ''}… ${Math.floor(ev.pct || 0)}%`; break;
+    case 'working': fill.style.width = (ev.pct || 0).toFixed(1) + '%'; st.textContent = `กำลังทำคลิป ${TT_LABEL[j.q] || ''}… ${Math.floor(ev.pct || 0)}%`; break;
     case 'done':
       j.out = ev.out;
       fill.style.width = '100%';
@@ -2250,12 +2251,12 @@ function devStub() {
           const id = (window.__ttId = (window.__ttId || 0) + 1);
           const emitTt = (p) => ttHandlers.forEach((h) => h({ payload: { id, ...p } }));
           setTimeout(() => emitTt({ state: 'queued' }), 0);
-          const long = args.quality === '4k' ? 3840 : 2560, det = `1080×1920 → ${long * 9 / 16}×${long} · 30 fps · 0:42`;
+          const long = { '4k': 3840, '2k': 2560, '1080p60': 1920 }[args.quality], det = `1080×1920 → ${long * 9 / 16}×${long} · ${args.quality === '1080p60' ? 60 : 30} fps · 0:42`;
           let pct = 0;
           const tick = setInterval(() => {
             if (window.__ttCancel && window.__ttCancel.has(id)) { clearInterval(tick); emitTt({ state: 'cancelled' }); return; }
             pct += 7 + Math.random() * 6;
-            if (pct >= 100) { clearInterval(tick); emitTt({ state: 'done', pct: 100, device: 'การ์ดจอ NVIDIA', detail: det, size_in: 18e6, size_out: args.quality === '4k' ? 265e6 : 128e6, out: args.dir + '\\' + args.path.split('\\').pop().replace(/\.[^.]+$/, '') + ` (TikTok ${args.quality.toUpperCase()}).mp4` }); return; }
+            if (pct >= 100) { clearInterval(tick); emitTt({ state: 'done', pct: 100, device: 'การ์ดจอ NVIDIA', detail: det, size_in: 18e6, size_out: { '4k': 265e6, '2k': 128e6, '1080p60': 105e6 }[args.quality], out: args.dir + '\\' + args.path.split('\\').pop().replace(/\.[^.]+$/, '') + ` (TikTok ${{ '4k': '4K', '2k': '2K', '1080p60': '1080p60' }[args.quality]}).mp4` }); return; }
             emitTt({ state: 'working', pct, device: 'การ์ดจอ NVIDIA', detail: det, size_in: 18e6 });
           }, 400 + id * 150);
           return id;
