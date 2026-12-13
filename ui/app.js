@@ -606,7 +606,6 @@ function addJob(id, info, what, audioFmt) {
   el.querySelector('.act-cancel').onclick = () => invoke('cancel_download', { id });
   el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.file || state.settings.save_dir });
   el.querySelector('.act-remove').onclick = () => { el.remove(); state.jobs.delete(id); refreshEmpty(); };
-  el.querySelector('.act-tt').onclick = () => { if (j.file) { showPage('tt'); ttAdd([j.file]); } };
   state.jobs.set(id, j);
   $('queue').prepend(el);
   setJobState(j, { state: 'queued' });
@@ -639,7 +638,6 @@ function setJobState(j, ev) {
   const running = ev.state === 'queued' || ev.state === 'downloading' || ev.state === 'processing';
   el.querySelector('.act-cancel').classList.toggle('hidden', !running);
   el.querySelector('.act-open').classList.toggle('hidden', ev.state !== 'done');
-  el.querySelector('.act-tt').classList.toggle('hidden', !(ev.state === 'done' && !j.audioOnly && VIDEO_EXT.test(ev.file || j.file || '')));
   el.querySelector('.act-remove').classList.toggle('hidden', running);
 
   switch (ev.state) {
@@ -689,8 +687,8 @@ function onJobEvent(ev) {
 let busySince = null;
 function pushPresence() {
   const s = state.settings;
-  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : []), ...(state.ttJobs ? state.ttJobs.values() : [])];
-  const running = all.filter((j) => (j.tt ? j.state === 'working' : j.bg ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
+  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : [])];
+  const running = all.filter((j) => (j.bg ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
   const waiting = all.filter((j) => j.state === 'queued').length;
   let details = 'ว่างอยู่', line = '';
   if (running.length) {
@@ -698,9 +696,9 @@ function pushPresence() {
     const first = running[0];
     const stems = running.every((j) => j.stems);
     if (running.length === 1 && !s.discord_hide_title && first.title) {
-      details = (first.tt ? 'กำลังทำคลิป TikTok: ' : first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
+      details = (first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
     } else {
-      details = running.every((j) => j.tt) ? `กำลังทำคลิป TikTok ${running.length} คลิป` : running.every((j) => j.bg) ? `กำลังตัดพื้นหลัง ${running.length} รูป` : stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
+      details = running.every((j) => j.bg) ? `กำลังตัดพื้นหลัง ${running.length} รูป` : stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
     }
     const pct = first.state === 'processing' && !first.stems ? 'กำลังจัดการไฟล์' : first.percent != null ? Math.floor(first.percent) + '%' : '';
     line = [pct, running.length === 1 && !s.discord_hide_title ? first.platform : '', waiting ? `รออีก ${waiting}` : ''].filter(Boolean).join(' · ');
@@ -1160,8 +1158,6 @@ function showPage(page) {
   $('pageDownload').classList.toggle('hidden', page !== 'download');
   $('pageStems').classList.toggle('hidden', page !== 'stems');
   $('pageBg').classList.toggle('hidden', page !== 'bg');
-  $('pageTt').classList.toggle('hidden', page !== 'tt');
-  if (page === 'tt') ttRefresh();
   if (page === 'bg' && typeof bgRefresh === 'function') bgRefresh();
   if (page === 'stems') stemRefresh();
   else pv.pause && pv.pause();
@@ -1222,8 +1218,7 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-const dropZones = () => [$('stemDrop'), $('bgDrop'), $('ttDrop')];
-const VIDEO_EXT = /\.(mp4|mov|mkv|webm|avi|m4v|flv|wmv|3gp|ts)$/i;
+const dropZones = () => [$('stemDrop'), $('bgDrop')];
 listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
 listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
@@ -1231,8 +1226,6 @@ listen('tauri://drag-drop', (e) => {
   const paths = (e.payload && e.payload.paths) || [];
   const pics = paths.filter((x) => /\.(png|jpe?g|jfif|webp|bmp)$/i.test(x));
   if (pics.length) { showPage('bg'); bgAdd(pics); return; }
-  const vids = paths.filter((x) => VIDEO_EXT.test(x));
-  if (vids.length && !$('pageTt').classList.contains('hidden')) { ttAdd(vids); return; }
   const p = paths.find((x) => AUDIO_EXT.test(x));
   if (!p) return;
   showPage('stems');
@@ -1745,84 +1738,6 @@ document.addEventListener('paste', async (e) => {
   bgAdd(paths);
 });
 
-// ---------- TikTok คมชัด: re-encode at 2K / 4K so TikTok's own compression keeps more ----------
-state.ttJobs = new Map();
-let ttQuality = localStorage.getItem('ttQuality') || '2k';
-const fmtMB = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' MB');
-
-function ttRefresh() {
-  $('ttDir').textContent = state.settings.save_dir || '';
-  $('ttDir').title = state.settings.save_dir || '';
-  document.querySelectorAll('#ttQuality .tt-opt').forEach((b) => b.classList.toggle('sel', b.dataset.q === ttQuality));
-}
-document.querySelectorAll('#ttQuality .tt-opt').forEach((b) => (b.onclick = () => { ttQuality = b.dataset.q; localStorage.setItem('ttQuality', ttQuality); ttRefresh(); }));
-$('ttPickDir').onclick = async () => { await pickDir(); ttRefresh(); };
-$('ttPick').onclick = async () => { const ps = await invoke('pick_videos'); if (ps && ps.length) ttAdd(ps); };
-$('ttClear').onclick = () => {
-  for (const [id, j] of [...state.ttJobs]) if (['done', 'error', 'cancelled'].includes(j.state)) { j.el.remove(); state.ttJobs.delete(id); }
-  ttEmpty();
-};
-const ttEmpty = () => { $('ttList').querySelector('.empty').classList.toggle('hidden', state.ttJobs.size > 0); };
-
-async function ttAdd(paths) {
-  for (const p of paths) {
-    const q = ttQuality;
-    const id = await invoke('tt_start', { path: p, quality: q, dir: state.settings.save_dir });
-    let j = state.ttJobs.get(id);
-    if (!j) { j = ttCard(id); }
-    j.title = fileName(p); j.q = q; j.path = p;
-    j.el.querySelector('.job-title').textContent = j.title;
-    j.el.querySelector('.job-title').title = p;
-    j.el.querySelector('.tt-badge span').textContent = q.toUpperCase();
-    ttApply(j, j.last || { state: 'queued' });
-  }
-}
-
-function ttCard(id) {
-  const el = $('ttTpl').content.firstElementChild.cloneNode(true);
-  const j = { id, el, tt: true, state: 'queued' };
-  el.querySelector('.act-cancel').onclick = () => invoke('tt_cancel', { id });
-  el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.out || state.settings.save_dir });
-  el.querySelector('.act-remove').onclick = () => { el.remove(); state.ttJobs.delete(id); ttEmpty(); };
-  state.ttJobs.set(id, j);
-  $('ttList').prepend(el);
-  ttEmpty();
-  return j;
-}
-
-function ttApply(j, ev) {
-  j.state = ev.state;
-  j.last = ev;
-  const el = j.el;
-  el.className = 'job tt-job ' + ev.state;
-  const fill = el.querySelector('.fill'), st = el.querySelector('.job-status'), sub = el.querySelector('.job-sub');
-  if (ev.detail) sub.textContent = ev.detail + (ev.device ? ' · ' + ev.device : '');
-  el.querySelector('.act-cancel').classList.toggle('hidden', !['queued', 'working'].includes(ev.state));
-  el.querySelector('.act-remove').classList.toggle('hidden', ['queued', 'working'].includes(ev.state));
-  el.querySelector('.act-open').classList.toggle('hidden', ev.state !== 'done');
-  st.classList.remove('err');
-  switch (ev.state) {
-    case 'queued': fill.style.width = '0%'; st.textContent = 'รอคิว…'; break;
-    case 'working': fill.style.width = (ev.pct || 0).toFixed(1) + '%'; st.textContent = `กำลังทำคลิป ${j.q ? j.q.toUpperCase() : ''}… ${Math.floor(ev.pct || 0)}%`; break;
-    case 'done':
-      j.out = ev.out;
-      fill.style.width = '100%';
-      st.textContent = `✓ เสร็จแล้ว · ${fmtMB(ev.size_in || 0)} → ${fmtMB(ev.size_out || 0)} · ${(ev.out || '').split(/[\\/]/).pop()}`;
-      st.title = ev.out || '';
-      break;
-    case 'error': fill.style.width = '0%'; st.textContent = ev.error || 'ทำไม่สำเร็จ'; st.classList.add('err'); break;
-    case 'cancelled': fill.style.width = '0%'; st.textContent = 'ยกเลิกแล้ว'; break;
-  }
-  pushPresence();
-}
-
-listen('tt-job', (e) => {
-  const ev = e.payload;
-  const j = state.ttJobs.get(ev.id);
-  if (!j) { const n = ttCard(ev.id); n.last = ev; n.state = ev.state; return; }
-  ttApply(j, ev);
-});
-
 // ---------- แต่งพื้นหลัง: new background + crop, drawn on a canvas (what you see is what is saved) ----------
 const ED_COLORS = ['#ffffff', '#f1f1f1', '#111111', '#3b6fd8', '#1e88e5', '#d32f2f', '#ffb3c7', '#b8e994', '#ffe08a'];
 const ED_GRADS = [['#ff9a8b', '#ff6a88'], ['#ffecd2', '#fcb69f'], ['#a18cd1', '#fbc2eb'], ['#84fab0', '#8fd3f4'], ['#a6c1ee', '#fbc2eb'], ['#30cfd0', '#330867'], ['#2b5876', '#4e4376'], ['#f6d365', '#fda085']];
@@ -2115,7 +2030,7 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], ttHandlers = [];
+  const bgHandlers = [];
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
   window.__demoSrc = {};
   window.__demoCut = {};
@@ -2244,22 +2159,6 @@ function devStub() {
         if (cmd === 'pick_images') return ['C:\\Users\\you\\Pictures\\แมวส้ม.jpg', 'C:\\Users\\you\\Pictures\\รองเท้า.png'].map((p, i) => demoPic(p, i));
         if (cmd === 'bg_paste') { const n = ++bgPasted, p = `C:\\Temp\\BossKung Downloader - ตัดพื้นหลัง\\รูปที่วาง ${n}.png`; window.__demoSrc[p] = URL.createObjectURL(new Blob([args])); return p; }
         if (cmd === 'bg_export') { window.__bgExport = args; return args.items.map((it) => args.dir + '\\' + it.name + ' (ตัดพื้นหลัง).png'); }
-        if (cmd === 'pick_videos') return ['C:\\Users\\you\\Videos\\เต้นวันหยุด.mp4', 'C:\\Users\\you\\Videos\\vlog ทะเล.mov'];
-        if (cmd === 'tt_cancel') { window.__ttCancel = (window.__ttCancel || new Set()).add(args.id); return; }
-        if (cmd === 'tt_start') {
-          const id = (window.__ttId = (window.__ttId || 0) + 1);
-          const emitTt = (p) => ttHandlers.forEach((h) => h({ payload: { id, ...p } }));
-          setTimeout(() => emitTt({ state: 'queued' }), 0);
-          const long = args.quality === '4k' ? 3840 : 2560, det = `1080×1920 → ${long * 9 / 16}×${long} · 30 fps · 0:42`;
-          let pct = 0;
-          const tick = setInterval(() => {
-            if (window.__ttCancel && window.__ttCancel.has(id)) { clearInterval(tick); emitTt({ state: 'cancelled' }); return; }
-            pct += 7 + Math.random() * 6;
-            if (pct >= 100) { clearInterval(tick); emitTt({ state: 'done', pct: 100, device: 'การ์ดจอ NVIDIA', detail: det, size_in: 18e6, size_out: args.quality === '4k' ? 265e6 : 128e6, out: args.dir + '\\' + args.path.split('\\').pop().replace(/\.[^.]+$/, '') + ` (TikTok ${args.quality.toUpperCase()}).mp4` }); return; }
-            emitTt({ state: 'working', pct, device: 'การ์ดจอ NVIDIA', detail: det, size_in: 18e6 });
-          }, 400 + id * 150);
-          return id;
-        }
         if (cmd === 'bg_read') { const u = window.__demoSrc[args.path]; if (!u) throw 'ไม่พบรูป'; return (await fetch(u)).arrayBuffer(); }
         if (cmd === 'bg_save_edited') { window.__edSave = { bytes: args.byteLength }; return stubSettings.save_dir + '\\รูป (แต่งพื้นหลัง).png'; }
         if (cmd === 'bg_discard') { (window.__bgDiscarded = window.__bgDiscarded || []).push(args.file); return; }
@@ -2325,6 +2224,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'tt-job' ? ttHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : handlers).push(h); return () => {}; } },
   };
 }

@@ -598,16 +598,3 @@ button.link:hover { text-decoration: underline; background: none; }
 .modal .ed-size.sel { border-color: var(--accent2); background: color-mix(in srgb, var(--accent2) 14%, var(--card2)); }
 .ed-out { font-size: 12px; }
 @media (max-width: 760px) { .ed-body { grid-template-columns: 1fr; } .ed-stage { height: 300px; } .ed-side { max-height: none; } }
-
-/* TikTok คมชัด */
-.tt-q { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
-.tt-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 11px 14px; border-radius: 12px;
-  border: 1px solid var(--line); background: var(--card2); color: var(--text); cursor: pointer; text-align: left; }
-.tt-opt b { font-size: 16px; }
-.tt-opt small { color: var(--muted); font-size: 12px; }
-.tt-opt:hover { border-color: #4a4f5c; }
-.tt-opt.sel { border-color: var(--accent2); background: color-mix(in srgb, var(--accent2) 12%, var(--card2)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent2) 18%, transparent); }
-.tt-badge { width: 64px; height: 64px; flex: none; border-radius: 10px; display: grid; place-items: center; align-content: center; gap: 2px;
-  font-size: 24px; background: linear-gradient(135deg, #25f4ee22, #fe2c5522); border: 1px solid var(--line); }
-.tt-badge span { font-size: 11px; font-weight: 700; color: var(--accent2); }
-#ttList { display: flex; flex-direction: column; gap: 10px; }
