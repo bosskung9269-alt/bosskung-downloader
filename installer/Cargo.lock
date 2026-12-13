@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "bosskung-setup"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "dirs 6.0.0",
  "mslnk",
