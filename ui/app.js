@@ -1157,7 +1157,7 @@ function showPage(page) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.page === page));
   $('pageDownload').classList.toggle('hidden', page !== 'download');
   $('pageStems').classList.toggle('hidden', page !== 'stems');
-  if (page === 'stems') { $('stemDir').textContent = state.settings.save_dir || ''; stemRefresh(); }
+  if (page === 'stems') stemRefresh();
   else pv.pause && pv.pause();
 }
 document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => showPage(t.dataset.page)));
@@ -1168,7 +1168,6 @@ const stem = {
   src: null, // { value: path or link, title, link: bool }
   mode: localStorage.getItem('stemMode') || 'two',
 };
-$('stemFormat').value = localStorage.getItem('stemFormat') || 'wav';
 const STEM_SIZES = { two: 'เสียงร้อง + ดนตรี', four: '4 ส่วน', six: '6 ส่วน' };
 const fileName = (p) => p.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
 
@@ -1194,7 +1193,6 @@ document.querySelectorAll('#stemModes .mode').forEach((b) => (b.onclick = () => 
   localStorage.setItem('stemMode', stem.mode);
   stemRefresh();
 }));
-$('stemFormat').onchange = () => localStorage.setItem('stemFormat', $('stemFormat').value);
 $('stemPick').onclick = async () => {
   const p = await invoke('pick_audio_file');
   if (p) stemSetSource({ value: p, title: fileName(p), link: false });
@@ -1208,7 +1206,6 @@ $('stemUrl').addEventListener('paste', () => setTimeout(() => {
   if (/^https?:\/\//.test(u)) { stemSetSource({ value: u, title: u, link: true }); $('stemUrl').value = ''; }
 }, 0));
 $('stemSrcClear').onclick = () => stemSetSource(null);
-$('stemPickDir').onclick = async () => { await pickDir(); $('stemDir').textContent = state.settings.save_dir; };
 $('toStems').onclick = () => {
   if (!state.info) return;
   stemSetSource({ value: state.info.url, title: state.info.title, link: true });
@@ -1240,22 +1237,22 @@ $('stemStart').onclick = async () => {
     if (!yes) return;
   }
   const req = {
-    source: stem.src.value, mode: stem.mode, format: $('stemFormat').value,
-    dir: state.settings.save_dir, title: stem.src.link ? '' : stem.src.title,
+    source: stem.src.value, mode: stem.mode, format: '', dir: '', // parts wait in the work folder until "ดาวน์โหลด"
+    title: stem.src.link ? '' : stem.src.title,
   };
   const id = await invoke('stems_start', { req });
-  addStemJob(id, stem.src, stem.mode, req.format);
+  addStemJob(id, stem.src, stem.mode);
   stemSetSource(null);
 };
 
-function addStemJob(id, src, mode, format) {
+function addStemJob(id, src, mode) {
   let j = state.stemJobs.get(id);
   if (!j) {
     const el = $('stemTpl').content.firstElementChild.cloneNode(true);
     j = { el, stems: true, state: 'queued', audios: [] };
     el.querySelector('.act-cancel').onclick = () => invoke('stems_cancel', { id }).then(() => setStemState(j, { state: 'cancelled' }));
-    el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.folder || state.settings.save_dir });
-    el.querySelector('.act-remove').onclick = () => { stopMix(j); el.remove(); state.stemJobs.delete(id); stemEmpty(); };
+    el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.saved || state.settings.save_dir });
+    el.querySelector('.act-remove').onclick = () => removeStemJob(id, j);
     state.stemJobs.set(id, j);
     $('stemQueue').prepend(el);
     setStemState(j, { state: 'queued' });
@@ -1263,7 +1260,7 @@ function addStemJob(id, src, mode, format) {
   if (src) {
     j.title = src.title;
     j.el.querySelector('.job-title').textContent = src.title;
-    j.el.querySelector('.job-sub').textContent = `${STEM_SIZES[mode]} · ${format.toUpperCase()}${src.link ? ' · จากลิงก์' : ''}`;
+    j.el.querySelector('.job-sub').textContent = `${STEM_SIZES[mode]}${src.link ? ' · จากลิงก์' : ' · ไฟล์ในเครื่อง'}`;
   }
   stemEmpty();
   return j;
@@ -1281,7 +1278,7 @@ function setStemState(j, ev) {
   el.className = 'job stem-job ' + (ev.state === 'separating' || ev.state === 'pack' || ev.state === 'fetching' ? 'downloading' : ev.state === 'decoding' || ev.state === 'writing' ? 'processing' : ev.state);
   const running = !['done', 'error', 'cancelled'].includes(ev.state);
   el.querySelector('.act-cancel').classList.toggle('hidden', !running);
-  el.querySelector('.act-open').classList.toggle('hidden', ev.state !== 'done');
+  el.querySelector('.act-open').classList.toggle('hidden', !j.saved);
   el.querySelector('.act-remove').classList.toggle('hidden', running);
   const pct = ev.percent != null ? Math.floor(ev.percent) + '%' : '';
   const status = el.querySelector('.job-status');
@@ -1300,13 +1297,10 @@ function setStemState(j, ev) {
     }
     case 'writing': status.textContent = 'กำลังแปลงเป็น MP3…'; fill.style.width = '100%'; break;
     case 'done':
-      j.folder = ev.folder;
-      status.textContent = 'เสร็จแล้ว · ' + (ev.folder || '');
-      // a link job shows the URL until now: use the song name from its folder
-      if (ev.folder) {
-        const name = ev.folder.split(/[\\/]/).pop().replace(/\s*\(แยกเสียง\)(\s*\(\d+\))?$/, '');
-        if (name) { j.title = name; el.querySelector('.job-title').textContent = name; }
-      }
+      j.folder = ev.folder; // the work folder: nothing is in the user's folders yet
+      status.textContent = j.saved ? 'บันทึกแล้ว · ' + j.saved : 'แยกเสร็จแล้ว · ฟังและปรับเสียงได้ด้านล่าง แล้วกด ดาวน์โหลด';
+      // a link job shows the URL until now: use the song name
+      if (ev.title) { j.title = ev.title; el.querySelector('.job-title').textContent = ev.title; }
       buildMixer(j, ev.files || []);
       break;
     case 'error': status.textContent = ev.message || 'แยกเสียงไม่สำเร็จ'; break;
@@ -1321,7 +1315,7 @@ listen('stem-job', (e) => {
 });
 $('stemClearDone').onclick = () => {
   for (const [id, j] of state.stemJobs) {
-    if (['done', 'error', 'cancelled'].includes(j.state)) { stopMix(j); j.el.remove(); state.stemJobs.delete(id); }
+    if (['done', 'error', 'cancelled'].includes(j.state)) removeStemJob(id, j, true);
   }
   stemEmpty();
 };
@@ -1390,25 +1384,7 @@ function buildMixer(j, files) {
     j.audios.forEach((p) => { p.on = true; p.vol = 1; p.head.querySelector('input').value = 100; });
     mixApply(j);
   };
-  const dl = box.querySelector('.mx-download');
-  box.querySelector('.mx-format').value = localStorage.getItem('mixFormat') || 'mp3';
-  box.querySelector('.mx-format').onchange = (e) => localStorage.setItem('mixFormat', e.target.value);
-  dl.onclick = async () => {
-    const parts = j.audios.map((p) => ({ path: p.f.path, gain: audibleGain(j, p) }));
-    if (!parts.some((p) => p.gain > 0)) return showModal('ยังไม่มีเสียงให้ดาวน์โหลด', 'ทุกส่วนถูกปิดเสียงอยู่ เปิดอย่างน้อย 1 ส่วนก่อน', '', true);
-    dl.disabled = true;
-    dl.textContent = 'กำลังรวมเสียง…';
-    try {
-      const path = await invoke('stems_mix', { req: { parts, dir: j.folder, format: box.querySelector('.mx-format').value } });
-      const used = j.audios.filter((p) => audibleGain(j, p) > 0).map((p) => `${p.f.label} ${Math.round(audibleGain(j, p) * 100)}%`).join(' · ');
-      showModal('บันทึกเสียงที่มิกซ์แล้ว', used, path);
-    } catch (e) {
-      showModal('ดาวน์โหลดเสียงที่มิกซ์ไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
-    } finally {
-      dl.disabled = false;
-      dl.textContent = '⬇ ดาวน์โหลดเสียงที่มิกซ์';
-    }
-  };
+  box.querySelector('.mx-download').onclick = () => openExport(j);
   master.addEventListener('loadedmetadata', () => { box.querySelector('.mx-dur').textContent = fmtClock(dur()); drawRuler(j); drawHead(j); });
   master.addEventListener('timeupdate', () => {
     // keep the others on the master's clock
@@ -1494,6 +1470,89 @@ function stopMix(j) {
 function stemJobsStopOthers(j) {
   for (const o of state.stemJobs.values()) if (o !== j) (o.audios || []).forEach((p) => p.a.pause());
 }
+function removeStemJob(id, j, keepEmpty) {
+  stopMix(j);
+  if (j.folder) invoke('stems_discard', { folder: j.folder }).catch(() => {}); // only the app's work copy; saved files stay
+  j.el.remove();
+  state.stemJobs.delete(id);
+  if (!keepEmpty) stemEmpty();
+}
+
+// ---------- "ดาวน์โหลด" dialog: one mixed file, or a file per part ----------
+const ex = { job: null, mode: localStorage.getItem('exMode') || 'mix', format: localStorage.getItem('exFormat') || 'mp3', pick: new Set() };
+function openExport(j) {
+  ex.job = j;
+  ex.pick = new Set(j.audios.filter((p) => audibleGain(j, p) > 0).map((p) => p.f.path));
+  if (!ex.pick.size) ex.pick = new Set(j.audios.map((p) => p.f.path));
+  $('exSong').textContent = j.title || '';
+  $('exDir').textContent = state.settings.save_dir;
+  $('exDir').title = state.settings.save_dir;
+  exRender();
+  $('exportDlg').classList.remove('hidden');
+  $('exGo').focus();
+}
+function exRender() {
+  const j = ex.job;
+  document.querySelectorAll('.ex-choice').forEach((b) => b.classList.toggle('sel', b.dataset.mode === ex.mode));
+  document.querySelectorAll('#exFormat button').forEach((b) => b.classList.toggle('sel', b.dataset.f === ex.format));
+  $('exFormatNote').textContent = ex.format === 'mp3' ? 'ไฟล์เล็ก ใช้ได้ทุกที่ (320 kbps)' : 'คุณภาพเต็ม ไฟล์ใหญ่ เหมาะกับงานตัดต่อ';
+  const box = $('exDetail');
+  box.replaceChildren();
+  if (ex.mode === 'mix') {
+    const line = document.createElement('div');
+    line.className = 'ex-mixline';
+    for (const p of j.audios) {
+      const g = audibleGain(j, p);
+      const c = document.createElement('span');
+      c.className = 'chip' + (g === 0 ? ' mute' : '');
+      c.style.setProperty('--c', p.color);
+      c.append(document.createElement('i'), `${p.f.label} ${Math.round(g * 100)}%`);
+      line.appendChild(c);
+    }
+    box.append(Object.assign(document.createElement('div'), { className: 'muted', textContent: 'ระดับเสียงที่จะรวม (ปรับได้บน timeline)', style: 'margin-bottom:6px' }), line);
+    $('exGo').disabled = !j.audios.some((p) => audibleGain(j, p) > 0);
+  } else {
+    box.append(Object.assign(document.createElement('div'), { className: 'muted', textContent: 'เลือกส่วนที่ต้องการ', style: 'margin-bottom:4px' }));
+    for (const p of j.audios) {
+      const l = document.createElement('label');
+      const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: ex.pick.has(p.f.path) });
+      cb.onchange = () => { cb.checked ? ex.pick.add(p.f.path) : ex.pick.delete(p.f.path); $('exGo').disabled = !ex.pick.size; };
+      l.append(cb, p.f.label);
+      box.appendChild(l);
+    }
+    $('exGo').disabled = !ex.pick.size;
+  }
+  $('exGo').textContent = ex.mode === 'mix' ? '⬇ ดาวน์โหลดไฟล์มิกซ์' : `⬇ ดาวน์โหลด ${ex.pick.size} ไฟล์`;
+}
+document.querySelectorAll('.ex-choice').forEach((b) => (b.onclick = () => { ex.mode = b.dataset.mode; localStorage.setItem('exMode', ex.mode); exRender(); }));
+document.querySelectorAll('#exFormat button').forEach((b) => (b.onclick = () => { ex.format = b.dataset.f; localStorage.setItem('exFormat', ex.format); exRender(); }));
+$('exPickDir').onclick = async () => { await pickDir(); $('exDir').textContent = state.settings.save_dir; $('exDir').title = state.settings.save_dir; };
+const closeExport = () => $('exportDlg').classList.add('hidden');
+$('exCancel').onclick = closeExport;
+$('exportDlg').addEventListener('click', (e) => { if (e.target === $('exportDlg')) closeExport(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('exportDlg').classList.contains('hidden')) closeExport(); });
+$('exGo').onclick = async () => {
+  const j = ex.job;
+  const parts = j.audios
+    .filter((p) => ex.mode === 'mix' || ex.pick.has(p.f.path))
+    .map((p) => ({ path: p.f.path, label: p.f.label, gain: audibleGain(j, p) }));
+  const go = $('exGo');
+  go.disabled = true;
+  go.textContent = ex.mode === 'mix' ? 'กำลังรวมเสียง…' : 'กำลังบันทึก…';
+  try {
+    const path = await invoke('stems_export', { req: { parts, mode: ex.mode, format: ex.format, dir: state.settings.save_dir, title: j.title || 'เพลง' } });
+    closeExport();
+    j.saved = path;
+    j.el.querySelector('.act-open').classList.remove('hidden');
+    j.el.querySelector('.job-status').textContent = 'บันทึกแล้ว · ' + path;
+    showModal('ดาวน์โหลดเสร็จแล้ว', ex.mode === 'mix' ? 'บันทึกไฟล์มิกซ์แล้ว' : `บันทึก ${parts.length} ไฟล์ไว้ในโฟลเดอร์แล้ว`, path);
+  } catch (e) {
+    showModal('ดาวน์โหลดไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
+  } finally {
+    exRender();
+  }
+};
+
 // Space = play / pause the timeline you used last (on the แยกเสียง page, not while typing)
 document.addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || $('pageStems').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) return;
@@ -1607,7 +1666,8 @@ function devStub() {
         if (cmd === 'open_song_search') { window.__songSearch = args; return; }
         // preview: แยกเสียง - first use downloads the pack, then a fake split with a working mixer
         if (cmd === 'stem_peaks') { await new Promise((r) => setTimeout(r, 400)); const k = demoTones.indexOf(args.path); return Array.from({ length: 1200 }, (_, i) => Math.abs(Math.sin(i / (9 + k * 4))) * (0.3 + 0.7 * Math.abs(Math.sin(i / 160 + k)))); }
-        if (cmd === 'stems_mix') { await new Promise((r) => setTimeout(r, 900)); window.__mix = args.req; return args.req.dir + '\\มิกซ์.' + args.req.format; }
+        if (cmd === 'stems_export') { await new Promise((r) => setTimeout(r, 900)); window.__export = args.req; return args.req.dir + '\\' + args.req.title + (args.req.mode === 'mix' ? ' (มิกซ์).' + args.req.format : ' (แยกเสียง)'); }
+        if (cmd === 'stems_discard') { (window.__discarded = window.__discarded || []).push(args.folder); return; }
         if (cmd === 'stems_missing') return stemPack ? 0 : args.mode === 'six' ? 150 << 20 : 200 << 20;
         if (cmd === 'pick_audio_file') return 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
         if (cmd === 'stems_cancel') { stopped.add('s' + args.id); return; }
@@ -1624,8 +1684,8 @@ function devStub() {
             for (let p = 0; p <= 100; p += 12.5) steps.push({ state: 'separating', percent: p, device: 'Gpu', eta: Math.round((100 - p) / 6) });
             for (const s of steps) { if (stopped.has('s' + id)) return fireS({ state: 'cancelled' }); fireS(s); await new Promise((r) => setTimeout(r, 300)); }
             stemPack = true;
-            const folder = args.req.dir + '\\เพลงตัวอย่าง (แยกเสียง)';
-            fireS({ state: 'done', percent: 100, folder, files: files.map(([name, label], i) => ({ name, label, path: demoTone(i) })) });
+            const folder = 'C:\\Temp\\BossKung Downloader - แยกเสียง\\เพลงตัวอย่าง (แยกเสียง)';
+            fireS({ state: 'done', title: 'เพลงตัวอย่าง', percent: 100, folder, files: files.map(([name, label], i) => ({ name, label, path: demoTone(i) })) });
           }, 0);
           return id;
         }

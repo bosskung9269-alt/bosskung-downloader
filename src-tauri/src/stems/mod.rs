@@ -134,9 +134,12 @@ pub struct StemRequest {
     /// a link (downloaded first) or a file on this computer
     pub source: String,
     pub mode: Mode,
-    /// "wav" | "mp3"
+    /// "wav" | "mp3" (only with `dir`)
+    #[serde(default)]
     pub format: String,
-    /// save folder; a "<title> (แยกเสียง)" folder is made inside it
+    /// empty (normal): the parts go to the app's work folder and are saved later with
+    /// "ดาวน์โหลด"; otherwise a "<title> (แยกเสียง)" folder is made inside it
+    #[serde(default)]
     pub dir: String,
     #[serde(default)]
     pub title: String,
@@ -160,6 +163,8 @@ pub struct Progress {
     pub message: Option<String>,
     pub folder: Option<String>,
     pub files: Vec<OutFile>,
+    /// song name (for a link: its title) once known
+    pub title: Option<String>,
 }
 
 impl Progress {
@@ -195,6 +200,8 @@ impl StemQueue {
         let (tx, rx) = channel::<(u64, StemRequest)>();
         let cancelled = Arc::new(Mutex::new(HashSet::new()));
         let (c2, app2) = (cancelled.clone(), app.clone());
+        // parts left from last time (the list is not kept between runs)
+        let _ = std::fs::remove_dir_all(work_root());
         std::thread::spawn(move || {
             let mut engine: Option<Engine> = None;
             for (id, req) in rx {
@@ -208,6 +215,9 @@ impl StemQueue {
                     emit(&app2, p)
                 };
                 let mut done = run(&tools, &req, &mut engine, &report, &stop);
+                if done.title.is_none() && !req.title.is_empty() {
+                    done.title = Some(req.title.clone());
+                }
                 done.id = id;
                 if let Some(folder) = &done.folder {
                     // the page plays the parts from here (asset protocol: only folders allowed this way)
@@ -236,9 +246,10 @@ impl StemQueue {
 fn notify(app: &AppHandle, req: &StemRequest, p: &Progress) {
     use tauri::Manager as _;
     use tauri_plugin_notification::NotificationExt;
+    let name = p.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| req.title.clone());
     let (head, body) = match p.state.as_str() {
-        "done" => ("แยกเสียงเสร็จแล้ว", req.title.clone()),
-        "error" => ("แยกเสียงไม่สำเร็จ", format!("{} — {}", req.title, p.message.clone().unwrap_or_default())),
+        "done" => ("แยกเสียงเสร็จแล้ว", format!("{name} — กดฟังและดาวน์โหลดได้ในแท็บ แยกเสียง")),
+        "error" => ("แยกเสียงไม่สำเร็จ", format!("{name} — {}", p.message.clone().unwrap_or_default())),
         _ => return,
     };
     if !crate::settings::load().notify {
@@ -255,7 +266,7 @@ fn run(tools: &Tools, req: &StemRequest, engine: &mut Option<Engine>, report: &d
     let r = separate_job(tools, req, engine, report, stop, &temp);
     let _ = std::fs::remove_dir_all(&temp);
     match r {
-        Ok((folder, files)) => Progress { state: "done".into(), percent: Some(100.0), folder: Some(folder), files, ..Default::default() },
+        Ok((folder, files, title)) => Progress { state: "done".into(), percent: Some(100.0), folder: Some(folder), files, title: Some(title), ..Default::default() },
         Err(e) if e == CANCELLED => Progress::stage("cancelled"),
         Err(e) => Progress { state: "error".into(), message: Some(e), ..Default::default() },
     }
@@ -270,7 +281,7 @@ fn separate_job(
     report: &dyn Fn(Progress),
     stop: &dyn Fn() -> bool,
     temp: &Path,
-) -> Result<(String, Vec<OutFile>), String> {
+) -> Result<(String, Vec<OutFile>, String), String> {
     let pack = ensure_pack(req.mode, report)?;
     if stop() {
         return Err(CANCELLED.into());
@@ -300,7 +311,8 @@ fn separate_job(
     } else {
         req.title.clone()
     };
-    let folder = unique_dir(Path::new(&req.dir), &format!("{} (แยกเสียง)", safe_file_name(&title)));
+    let parent = if req.dir.trim().is_empty() { work_root() } else { PathBuf::from(&req.dir) };
+    let folder = unique_dir(&parent, &format!("{} (แยกเสียง)", safe_file_name(&title)));
     std::fs::create_dir_all(&folder).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
     let outputs = req.mode.outputs();
     let wavs: Vec<PathBuf> = outputs.iter().map(|o| folder.join(format!("{}.wav", o.name))).collect();
@@ -338,7 +350,7 @@ fn separate_job(
 
     let mut files = vec![];
     for (o, wav) in outputs.iter().zip(&wavs) {
-        let path = if req.format == "mp3" {
+        let path = if req.format == "mp3" && !req.dir.trim().is_empty() {
             report(Progress::stage("writing"));
             let mp3 = wav.with_extension("mp3");
             to_mp3(tools, wav, &mp3)?;
@@ -349,7 +361,23 @@ fn separate_job(
         };
         files.push(OutFile { name: o.name.into(), label: o.label.into(), path: path.to_string_lossy().into_owned() });
     }
-    Ok((folder.to_string_lossy().into_owned(), files))
+    Ok((folder.to_string_lossy().into_owned(), files, title))
+}
+
+/// Where separated parts wait until the user saves them ("ดาวน์โหลด"); emptied on every start.
+pub fn work_root() -> PathBuf {
+    std::env::temp_dir().join("BossKung Downloader - แยกเสียง")
+}
+
+/// Removes a job's parts from the work folder (never anything outside it).
+pub fn discard(folder: &str) {
+    let root = work_root();
+    let p = Path::new(folder);
+    if let (Ok(r), Ok(f)) = (root.canonicalize(), p.canonicalize()) {
+        if f.starts_with(&r) && f != r {
+            let _ = std::fs::remove_dir_all(f);
+        }
+    }
 }
 
 type Writer = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
@@ -619,12 +647,24 @@ pub struct MixPart {
 }
 
 #[derive(Deserialize, Clone, Debug)]
-pub struct MixRequest {
-    pub parts: Vec<MixPart>,
-    /// the job's "(แยกเสียง)" folder; the mix is saved next to the parts
-    pub dir: String,
+pub struct ExportPart {
+    pub path: String,
+    /// shown name, e.g. "เสียงร้อง" - the file name in "separate" mode
+    pub label: String,
+    /// 0 = silent, 1 = as separated (used by "mix")
+    pub gain: f32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ExportRequest {
+    pub parts: Vec<ExportPart>,
+    /// "mix" = one file at the chosen volumes; "separate" = one file per part, each at full level
+    pub mode: String,
     /// "wav" or "mp3"
     pub format: String,
+    /// save folder
+    pub dir: String,
+    pub title: String,
 }
 
 /// FFmpeg filter that scales each input and adds them up (no auto level change, so all parts
@@ -640,34 +680,60 @@ pub fn mix_filter(gains: &[f32]) -> String {
     f + &format!("amix=inputs={}:normalize=0:duration=longest[out]", gains.len())
 }
 
-/// Saves the parts mixed with the chosen volumes as one file; returns its path.
-pub fn mix(tools: &Tools, req: &MixRequest) -> Result<String, String> {
-    let parts: Vec<&MixPart> = req.parts.iter().filter(|p| p.gain > 0.001).collect();
-    if parts.is_empty() {
-        return Err("ปิดเสียงทุกส่วนอยู่ — เปิดอย่างน้อย 1 ส่วนก่อนดาวน์โหลด".into());
-    }
+/// Saves the separated song: one mixed file, or a folder with a file per part.
+/// Returns what was made (the file, or the folder).
+pub fn export(tools: &Tools, req: &ExportRequest) -> Result<String, String> {
     let mp3 = req.format == "mp3";
-    let dir = Path::new(&req.dir);
     let ext = if mp3 { "mp3" } else { "wav" };
-    let out = (1..).map(|i| dir.join(if i == 1 { format!("มิกซ์.{ext}") } else { format!("มิกซ์ ({i}).{ext}") })).find(|p| !p.exists()).unwrap();
-    let mut c = ffmpeg(tools)?;
-    c.args(["-v", "error", "-y"]);
-    for p in &parts {
-        c.arg("-i").arg(&p.path);
+    let dir = Path::new(&req.dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
+    let title = safe_file_name(&req.title);
+    if req.mode == "mix" {
+        let parts: Vec<&ExportPart> = req.parts.iter().filter(|p| p.gain > 0.001).collect();
+        if parts.is_empty() {
+            return Err("ปิดเสียงทุกส่วนอยู่ — เปิดอย่างน้อย 1 ส่วนก่อนดาวน์โหลด".into());
+        }
+        let out = unique_file(dir, &format!("{title} (มิกซ์)"), ext);
+        let mut c = ffmpeg(tools)?;
+        c.args(["-v", "error", "-y"]);
+        for p in &parts {
+            c.arg("-i").arg(&p.path);
+        }
+        let gains: Vec<f32> = parts.iter().map(|p| p.gain.min(2.0)).collect();
+        c.args(["-filter_complex", &mix_filter(&gains), "-map", "[out]"]);
+        c.args(if mp3 { ["-c:a", "libmp3lame", "-b:a", "320k"].as_slice() } else { ["-c:a", "pcm_f32le"].as_slice() });
+        let r = c.arg(&out).output().map_err(|e| e.to_string())?;
+        if !r.status.success() {
+            let _ = std::fs::remove_file(&out);
+            return Err(format!("รวมเสียงไม่สำเร็จ: {}", last_error(&String::from_utf8_lossy(&r.stderr))));
+        }
+        return Ok(out.to_string_lossy().into_owned());
     }
-    let gains: Vec<f32> = parts.iter().map(|p| p.gain.min(2.0)).collect();
-    c.args(["-filter_complex", &mix_filter(&gains), "-map", "[out]"]);
-    if mp3 {
-        c.args(["-c:a", "libmp3lame", "-b:a", "320k"]);
-    } else {
-        c.args(["-c:a", "pcm_f32le"]);
+    if req.parts.is_empty() {
+        return Err("ยังไม่ได้เลือกส่วนที่จะดาวน์โหลด".into());
     }
-    let r = c.arg(&out).output().map_err(|e| e.to_string())?;
-    if !r.status.success() {
-        let _ = std::fs::remove_file(&out);
-        return Err(format!("รวมเสียงไม่สำเร็จ: {}", last_error(&String::from_utf8_lossy(&r.stderr))));
+    let folder = unique_dir(dir, &format!("{title} (แยกเสียง)"));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
+    let made = (|| -> Result<(), String> {
+        for p in &req.parts {
+            let out = folder.join(format!("{}.{ext}", safe_file_name(&p.label)));
+            if mp3 {
+                to_mp3(tools, Path::new(&p.path), &out)?;
+            } else {
+                std::fs::copy(&p.path, &out).map_err(|e| format!("บันทึกไฟล์ไม่ได้: {e}"))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(e);
     }
-    Ok(out.to_string_lossy().into_owned())
+    Ok(folder.to_string_lossy().into_owned())
+}
+
+fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    (1..).map(|i| dir.join(if i == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({i}).{ext}") })).find(|p| !p.exists()).unwrap()
 }
 
 fn safe_file_name(s: &str) -> String {
@@ -729,7 +795,7 @@ mod tests {
         tools.deno = Some(bin.join("deno.exe"));
         let dir = std::env::temp_dir().join("bk-stem-job");
         let _ = std::fs::remove_dir_all(&dir);
-        let req = StemRequest { source: url, mode: Mode::Two, format: "mp3".into(), dir: dir.to_string_lossy().into(), title: String::new() };
+        let req = StemRequest { source: url, mode: Mode::Two, format: String::new(), dir: String::new(), title: String::new() };
         let mut engine = None;
         let p = run(&tools, &req, &mut engine, &|p| eprint!("\r{} {:.0}%      ", p.state, p.percent.unwrap_or(0.0)), &|| false);
         println!("\n{} {:?} {:?}", p.state, p.message, p.folder);
@@ -737,18 +803,26 @@ mod tests {
         for f in &p.files {
             let len = std::fs::metadata(&f.path).unwrap().len();
             println!("{} ({}) {} bytes", f.label, f.path, len);
-            assert!(f.path.ends_with(".mp3") && len > 10_000);
+            assert!(f.path.ends_with(".wav") && len > 10_000);
         }
         let folder = p.folder.unwrap();
         assert!(folder.ends_with("(แยกเสียง)"));
-        // timeline outline + "ดาวน์โหลดเสียงที่มิกซ์" (vocals at 30%)
+        // timeline outline + "ดาวน์โหลด": one mix (vocals 30%) and separate files
         let pk = peaks(&tools, Path::new(&p.files[0].path), 1200).unwrap();
         assert_eq!(pk.len(), 1200);
         assert!(pk.iter().any(|v| *v > 0.1));
-        let parts = vec![MixPart { path: p.files[0].path.clone(), gain: 0.3 }, MixPart { path: p.files[1].path.clone(), gain: 1.0 }];
-        let out = mix(&tools, &MixRequest { parts, dir: folder.clone(), format: "mp3".into() }).unwrap();
-        println!("mix: {out} {} bytes", std::fs::metadata(&out).unwrap().len());
-        assert!(out.ends_with("มิกซ์.mp3") && std::fs::metadata(&out).unwrap().len() > 1_000_000);
+        let parts: Vec<ExportPart> = p.files.iter().zip([0.3, 1.0]).map(|(f, g)| ExportPart { path: f.path.clone(), label: f.label.clone(), gain: g }).collect();
+        let save = dir.join("saved");
+        let mix = export(&tools, &ExportRequest { parts: parts.clone(), mode: "mix".into(), format: "mp3".into(), dir: save.to_string_lossy().into(), title: p.title.clone().unwrap() }).unwrap();
+        println!("mix: {mix} {} bytes", std::fs::metadata(&mix).unwrap().len());
+        assert!(mix.ends_with("(มิกซ์).mp3") && std::fs::metadata(&mix).unwrap().len() > 1_000_000);
+        let sep = export(&tools, &ExportRequest { parts, mode: "separate".into(), format: "wav".into(), dir: save.to_string_lossy().into(), title: p.title.clone().unwrap() }).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&sep).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        println!("separate: {sep} {names:?}");
+        assert!(names.contains(&"เสียงร้อง.wav".to_string()) && names.len() == 2);
+        assert!(folder.starts_with(&*work_root().to_string_lossy()), "parts wait in the work folder");
+        discard(&folder);
+        assert!(!Path::new(&folder).exists());
     }
 
     /// BK_STEMS=<audio file> cargo test live_stems -- --ignored --nocapture

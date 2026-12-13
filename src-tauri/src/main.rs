@@ -233,11 +233,17 @@ async fn stem_peaks(path: String, state: State<'_, AppState>) -> Result<Vec<f32>
         .map_err(|e| e.to_string())?
 }
 
-/// Saves the parts mixed at the volumes set on the timeline; returns the new file.
+/// "ดาวน์โหลด" on a separated song: one mixed file or a file per part; returns what was made.
 #[tauri::command]
-async fn stems_mix(req: stems::MixRequest, state: State<'_, AppState>) -> Result<String, String> {
+async fn stems_export(req: stems::ExportRequest, state: State<'_, AppState>) -> Result<String, String> {
     let tools = state.tools.read().unwrap().clone();
-    tauri::async_runtime::spawn_blocking(move || stems::mix(&tools, &req)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || stems::export(&tools, &req)).await.map_err(|e| e.to_string())?
+}
+
+/// The job was removed from the list: delete its parts from the work folder.
+#[tauri::command]
+fn stems_discard(folder: String) {
+    stems::discard(&folder)
 }
 
 /// File picker for songs to separate.
@@ -347,7 +353,8 @@ fn main() {
             stems_missing,
             pick_audio_file,
             stem_peaks,
-            stems_mix,
+            stems_export,
+            stems_discard,
             history_remove,
             history_clear,
             pick_folder,

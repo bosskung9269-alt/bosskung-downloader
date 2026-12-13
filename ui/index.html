@@ -230,21 +230,8 @@
       </div>
       <p class="hint muted">เครื่องดนตรีอื่น (ไวโอลิน แซกโซโฟน เครื่องดนตรีไทย ฯลฯ) จะรวมอยู่ใน "อื่น ๆ" · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดเพลงไปไหน</p>
 
-      <div class="save-row">
-        <div class="field grow">
-          <label>บันทึกที่</label>
-          <div class="folder">
-            <span id="stemDir" class="path"></span>
-            <button id="stemPickDir" class="ghost small">เปลี่ยน</button>
-          </div>
-        </div>
-        <div class="field">
-          <label for="stemFormat">ไฟล์</label>
-          <select id="stemFormat">
-            <option value="wav">WAV</option>
-            <option value="mp3">MP3</option>
-          </select>
-        </div>
+      <div class="stem-go">
+        <p class="hint muted">แยกเสร็จแล้วฟังและปรับเสียงแต่ละส่วนในโปรแกรมได้ก่อน ยังไม่บันทึกลงเครื่อง — กด <b>ดาวน์โหลด</b> เมื่อพอใจ</p>
         <button id="stemStart" class="primary big" disabled>เริ่มแยกเสียง</button>
       </div>
       <p id="stemNote" class="hint muted"></p>
@@ -288,9 +275,8 @@
           <div class="mx-lanes"><div class="mx-dim"></div><div class="mx-line"></div></div>
         </div>
         <div class="mx-export">
-          <span class="muted">ได้ยินแบบไหน ดาวน์โหลดออกมาแบบนั้น — รวมทุกส่วนตามระดับเสียงที่ตั้งไว้เป็นไฟล์เดียว</span>
-          <select class="mx-format" aria-label="ชนิดไฟล์"><option value="mp3">MP3</option><option value="wav">WAV</option></select>
-          <button class="primary mx-download">⬇ ดาวน์โหลดเสียงที่มิกซ์</button>
+          <span class="muted">ยังไม่ได้บันทึกลงเครื่อง — กดดาวน์โหลด แล้วเลือกได้ว่าจะเอาไฟล์มิกซ์ไฟล์เดียว หรือแยกไฟล์ทุกส่วน</span>
+          <button class="primary mx-download">⬇ ดาวน์โหลด</button>
         </div>
       </div>
     </div>
@@ -374,6 +360,39 @@
       <ul id="depsList" class="deps-list"></ul>
       <p id="depsNote" class="deps-note muted"></p>
       <button id="depsFix" class="primary">ดาวน์โหลดส่วนที่ขาด</button>
+    </div>
+  </div>
+
+  <div id="exportDlg" class="modal-back hidden">
+    <div class="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="exHead">
+      <div class="modal-icon up info">⬇</div>
+      <h2 id="exHead">ดาวน์โหลดเพลงที่แยกเสียงแล้ว</h2>
+      <p id="exSong" class="muted"></p>
+      <div class="ex-choices">
+        <button class="ex-choice" data-mode="mix">
+          <span class="ex-ico">🎚</span><b>ไฟล์เดียว (มิกซ์)</b>
+          <small>รวมทุกส่วนตามระดับเสียงที่ตั้งไว้ ได้ยินแบบไหน ได้ไฟล์แบบนั้น</small>
+        </button>
+        <button class="ex-choice" data-mode="separate">
+          <span class="ex-ico">🎼</span><b>แยกไฟล์ทุกส่วน</b>
+          <small>ไฟล์ละส่วน เสียงเต็มของแต่ละส่วน รวมไว้ในโฟลเดอร์เดียว</small>
+        </button>
+      </div>
+      <div id="exDetail" class="ex-detail"></div>
+      <div class="ex-row">
+        <span class="ex-k">ชนิดไฟล์</span>
+        <div class="ex-seg" id="exFormat"><button data-f="mp3">MP3</button><button data-f="wav">WAV</button></div>
+        <small id="exFormatNote" class="muted"></small>
+      </div>
+      <div class="ex-row">
+        <span class="ex-k">บันทึกที่</span>
+        <span id="exDir" class="path"></span>
+        <button id="exPickDir" class="ghost small">เปลี่ยน</button>
+      </div>
+      <div class="modal-acts">
+        <button id="exCancel" class="ghost">ยกเลิก</button>
+        <button id="exGo" class="primary">⬇ ดาวน์โหลด</button>
+      </div>
     </div>
   </div>
 

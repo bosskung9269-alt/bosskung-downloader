@@ -119,7 +119,18 @@ fn send(c: &mut DiscordIpcClient, s: &Status) -> bool {
     if let Some(t) = s.since {
         a = a.timestamps(activity::Timestamps::new().start(t));
     }
-    c.set_activity(a).is_ok()
+    if c.set_activity(a).is_err() {
+        return false;
+    }
+    // the crate never reads Discord's answer: read it, so a refusal is noticed and replies don't pile up
+    match c.recv() {
+        Ok((_, v)) if v.get("evt").and_then(|e| e.as_str()) == Some("ERROR") => {
+            eprintln!("discord refused the status: {v}");
+            true // connected, just this text refused; don't reconnect in a loop
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 
