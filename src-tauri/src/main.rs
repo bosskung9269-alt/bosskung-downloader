@@ -372,11 +372,12 @@ async fn sub_preview(path: String, ass: String, t: f64, state: State<'_, AppStat
     tauri::async_runtime::spawn_blocking(move || burn::preview(&tools, &fonts, &path, &ass, t)).await.map_err(|e| e.to_string())?
 }
 
-/// Burns the subtitles into "<name> (ซับ).mp4" next to the clip; progress goes out as "sub-burn".
+/// Burns the subtitles into "<name> (ซับ).mp4" next to the clip, or with `alpha` makes the see-through
+/// "<name> (ซับ พื้นใส).mov" to lay over it in an editor; progress goes out as "sub-burn".
 #[tauri::command]
-fn sub_burn(path: String, ass: String, name: String, duration: f64, app: tauri::AppHandle, state: State<'_, AppState>) -> u64 {
+fn sub_burn(path: String, ass: String, name: String, duration: f64, alpha: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> u64 {
     let tools = state.tools.read().unwrap().clone();
-    state.burner.start(app, tools, state.fonts.clone(), path, ass, name, duration)
+    state.burner.start(app, tools, state.fonts.clone(), path, ass, name, duration, alpha.unwrap_or(false))
 }
 
 #[tauri::command]

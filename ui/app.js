@@ -2928,16 +2928,18 @@ async function subSave() {
 }
 
 // 🎬 ฝังลงวิดีโอ: a new MP4 next to the clip, the original is left as it is
-async function subBurn() {
+// alpha: the see-through .mov to lay over the clip in Premiere / CapCut instead
+async function subBurn(alpha) {
   if (!sub.cues.length || sub.burn) return;
+  sub.alpha = !!alpha;
   const v = $('subVideo');
   $('subBurnOpen').classList.add('hidden');
   $('subBurnCancel').classList.remove('hidden');
   $('subBurnBox').classList.remove('hidden');
-  $('subBurn').disabled = true;
+  $('subBurn').disabled = $('subAlpha').disabled = true;
   subBurnShow('กำลังเริ่ม…', 0);
-  sub.burn = await invoke('sub_burn', { path: sub.path, ass: subAss(), name: sub.name, duration: v.duration || 0 });
-  state.subJob = { sub: true, state: 'working', title: sub.name + ' (ฝังซับ)' };
+  sub.burn = await invoke('sub_burn', { path: sub.path, ass: subAss(), name: sub.name, duration: v.duration || 0, alpha: sub.alpha });
+  state.subJob = { sub: true, state: 'working', title: sub.name + (sub.alpha ? ' (ซับพื้นใส)' : ' (ฝังซับ)') };
   pushPresence();
 }
 
@@ -2949,14 +2951,15 @@ function subBurnShow(text, pct) {
 listen('sub-burn', (e) => {
   const ev = e.payload;
   if (ev.id !== sub.burn) return;
-  const end = () => { sub.burn = null; state.subJob = null; $('subBurn').disabled = false; $('subBurnCancel').classList.add('hidden'); pushPresence(); };
+  const end = () => { sub.burn = null; state.subJob = null; $('subBurn').disabled = $('subAlpha').disabled = false; $('subBurnCancel').classList.add('hidden'); pushPresence(); };
   if (ev.state === 'working') {
-    subBurnShow(`กำลังฝังซับ ${Math.floor(ev.pct || 0)}%${ev.encoder === 'NVENC' ? ' · การ์ดจอ' : ''}`, ev.pct);
+    subBurnShow(`${sub.alpha ? 'กำลังทำซับพื้นใส' : 'กำลังฝังซับ'} ${Math.floor(ev.pct || 0)}%${ev.encoder === 'NVENC' ? ' · การ์ดจอ' : ''}`, ev.pct);
     if (state.subJob) state.subJob.percent = ev.pct;
   } else if (ev.state === 'done') {
     end();
     sub.burned = ev.out;
     subBurnShow('เสร็จแล้ว: ' + ev.out.split(/[\\/]/).pop(), 100);
+    $('subBurnText').title = sub.alpha ? 'ลากไฟล์นี้ไปวางบนแทร็กเหนือคลิป ให้เริ่มตรงกับคลิป' : '';
     $('subBurnOpen').classList.remove('hidden');
   } else if (ev.state === 'cancelled') {
     end();
@@ -2968,7 +2971,8 @@ listen('sub-burn', (e) => {
   }
 });
 
-$('subBurn').onclick = subBurn;
+$('subBurn').onclick = () => subBurn(false);
+$('subAlpha').onclick = () => subBurn(true);
 $('subBurnCancel').onclick = () => { if (sub.burn) invoke('sub_burn_cancel', { id: sub.burn }); };
 $('subBurnOpen').onclick = () => { if (sub.burned) invoke('open_in_explorer', { path: sub.burned }); };
 $('subKind').onclick = (e) => { const b = e.target.closest('button'); if (b) subSetStyle({ kind: b.dataset.v }); };
@@ -3203,7 +3207,7 @@ function devStub() {
               fireB({ state: 'working', pct: p, encoder: 'NVENC' });
               await new Promise((r) => setTimeout(r, 250));
             }
-            fireB({ state: 'done', pct: 100, out: args.path.replace(/[^\\]*$/, '') + args.name + ' (ซับ).mp4', encoder: 'NVENC' });
+            fireB({ state: 'done', pct: 100, out: args.path.replace(/[^\\]*$/, '') + args.name + (args.alpha ? ' (ซับ พื้นใส).mov' : ' (ซับ).mp4'), encoder: args.alpha ? 'alpha' : 'NVENC' });
           }, 0);
           return id;
         }

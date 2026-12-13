@@ -1,5 +1,6 @@
 // "ซับอัตโนมัติ" → ฝังลงวิดีโอ: FFmpeg's libass draws the subtitles (ASS made by ui/subs.js) onto
-// every frame. Thai is shaped by HarfBuzz, so vowels and tone marks sit right. The same filter makes
+// every frame. Or onto a see-through picture of the clip's size and speed: a .mov with alpha
+// (QuickTime Animation) to lay over the clip in Premiere / any editor, with the same animation. Thai is shaped by HarfBuzz, so vowels and tone marks sit right. The same filter makes
 // the preview frame, so what the page shows is what the video gets. NVIDIA cards encode with NVENC;
 // others with x264. The fonts (Kanit, Prompt: OFL) come from the page's own files (ui/fonts).
 use crate::downloader::Tools;
@@ -114,6 +115,31 @@ fn audio_codec(tools: &Tools, src: &str) -> String {
     c.output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
+/// FFmpeg arguments for the see-through video: input (transparent canvas) and output.
+pub fn overlay_args(w: u32, h: u32, fps: &str, duration: f64) -> Vec<String> {
+    vec![
+        "-f".into(), "lavfi".into(), "-i".into(),
+        format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.3},format=rgba"),
+        "-vf".into(), format!("{FILTER}:alpha=1"),
+        "-c:v".into(), "qtrle".into(), "-pix_fmt".into(), "argb".into(),
+    ]
+}
+
+/// The clip's picture size and frame rate ("30000/1001"); 1920x1080 at 30 for sound-only files.
+fn video_shape(tools: &Tools, src: &str) -> (u32, u32, String) {
+    let fallback = (1920, 1080, "30".to_string());
+    let Ok(probe) = exe(tools, "ffprobe.exe") else { return fallback };
+    let mut c = Command::new(probe);
+    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0"]).arg(src).stdin(Stdio::null());
+    hidden(&mut c);
+    let out = c.output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let f: Vec<&str> = out.split(',').collect();
+    match (f.first().and_then(|x| x.parse().ok()), f.get(1).and_then(|x| x.parse().ok()), f.get(2)) {
+        (Some(w), Some(h), Some(r)) if w > 0 && h > 0 && r.contains('/') && !r.starts_with('0') => (w, h, r.to_string()),
+        _ => fallback,
+    }
+}
+
 /// FFmpeg arguments after the input: subtitles drawn, even size (H.264 needs it), the sound copied
 /// when MP4 can hold it as it is.
 pub fn encode_args(nvenc: bool, audio: &str) -> Vec<String> {
@@ -149,8 +175,10 @@ impl Burner {
         Burner { next: AtomicU64::new(1), running: Arc::new(Mutex::new(None)), cancelled: Arc::new(Mutex::new(Vec::new())) }
     }
 
-    /// Starts making "<name> (ซับ).mp4" next to the clip; progress goes out as "sub-burn".
-    pub fn start(&self, app: AppHandle, tools: Tools, fonts: Arc<Vec<(String, Vec<u8>)>>, src: String, ass: String, name: String, duration: f64) -> u64 {
+    /// Starts making "<name> (ซับ).mp4" (or, with `alpha`, the see-through "<name> (ซับ พื้นใส).mov")
+    /// next to the clip; progress goes out as "sub-burn".
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(&self, app: AppHandle, tools: Tools, fonts: Arc<Vec<(String, Vec<u8>)>>, src: String, ass: String, name: String, duration: f64, alpha: bool) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (running, cancelled) = (self.running.clone(), self.cancelled.clone());
         std::thread::spawn(move || {
@@ -160,7 +188,7 @@ impl Burner {
             };
             let stop = || cancelled.lock().unwrap().contains(&id);
             let mut out_file = None;
-            let r = burn(&tools, &fonts, &src, &ass, &name, duration, id, &running, &mut out_file, &|pct, enc| {
+            let r = burn(&tools, &fonts, &src, &ass, &name, duration, alpha, id, &running, &mut out_file, &|pct, enc| {
                 emit(Progress { state: "working".into(), pct: Some(pct), encoder: Some(enc.into()), ..Default::default() })
             }, &stop);
             match r {
@@ -200,6 +228,7 @@ fn burn(
     ass: &str,
     name: &str,
     duration: f64,
+    alpha: bool,
     id: u64,
     running: &Mutex<Option<(u64, Child)>>,
     out_file: &mut Option<PathBuf>,
@@ -210,19 +239,29 @@ fn burn(
     let dir = crate::subtitle::work_root().join(format!("burn-{id}"));
     stage(&dir, ass, fonts)?;
     let src_dir = Path::new(src).parent().ok_or("ไม่พบโฟลเดอร์ของคลิป")?;
-    let out = unique_file(src_dir, &format!("{} (ซับ)", safe_file_name(name)), "mp4");
+    let out = if alpha {
+        unique_file(src_dir, &format!("{} (ซับ พื้นใส)", safe_file_name(name)), "mov")
+    } else {
+        unique_file(src_dir, &format!("{} (ซับ)", safe_file_name(name)), "mp4")
+    };
     *out_file = Some(out.clone());
-    let audio = audio_codec(tools, src);
+    let shape = if alpha { Some(video_shape(tools, src)) } else { None };
+    let audio = if alpha { String::new() } else { audio_codec(tools, src) };
     let mut tries = vec![true, false];
-    if !has_nvenc(&ffmpeg) {
+    if alpha || !has_nvenc(&ffmpeg) {
         tries.remove(0);
     }
     let mut last = String::new();
     for nvenc in tries {
-        let enc = if nvenc { "NVENC" } else { "x264" };
+        let enc = if alpha { "alpha" } else if nvenc { "NVENC" } else { "x264" };
         report(0.0, enc);
         let mut c = Command::new(&ffmpeg);
-        c.current_dir(&dir).args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1", "-i"]).arg(src).args(encode_args(nvenc, &audio)).arg(&out);
+        c.current_dir(&dir).args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1"]);
+        match &shape {
+            Some((w, h, fps)) => c.args(overlay_args(*w, *h, fps, duration)),
+            None => c.arg("-i").arg(src).args(encode_args(nvenc, &audio)),
+        };
+        c.arg(&out);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         hidden(&mut c);
         let mut child = c.spawn().map_err(|e| format!("เปิด FFmpeg ไม่ได้: {e}"))?;
@@ -281,6 +320,13 @@ mod tests {
     }
 
     #[test]
+    fn see_through_video_keeps_the_clip_shape() {
+        let a = overlay_args(1080, 1920, "30000/1001", 12.5).join(" ");
+        assert!(a.contains("color=c=black@0:s=1080x1920:r=30000/1001:d=12.500,format=rgba"), "{a}");
+        assert!(a.contains("ass=subs.ass:fontsdir=fonts:alpha=1") && a.contains("qtrle") && a.contains("argb"));
+    }
+
+    #[test]
     fn fonts_and_subtitles_are_staged() {
         let dir = std::env::temp_dir().join(format!("bk-burn-{}", std::process::id()));
         stage(&dir, "[Script Info]", &fonts()).unwrap();
@@ -302,7 +348,10 @@ mod tests {
         println!("preview {png} in {:.2}s", t.elapsed().as_secs_f64());
         let t = std::time::Instant::now();
         let mut out = None;
-        let (file, enc) = burn(&tools, &fonts(), &clip, &ass, "burn-test", 15.0, 99, &Mutex::new(None), &mut out, &|_, _| {}, &|| false).unwrap();
+        let (file, enc) = burn(&tools, &fonts(), &clip, &ass, "burn-test", 15.0, false, 99, &Mutex::new(None), &mut out, &|_, _| {}, &|| false).unwrap();
+        println!("{enc}: {file} in {:.1}s", t.elapsed().as_secs_f64());
+        let t = std::time::Instant::now();
+        let (file, enc) = burn(&tools, &fonts(), &clip, &ass, "burn-test", 15.0, true, 98, &Mutex::new(None), &mut out, &|_, _| {}, &|| false).unwrap();
         println!("{enc}: {file} in {:.1}s", t.elapsed().as_secs_f64());
     }
 }

@@ -19,7 +19,7 @@
 | `src-tauri/src/downloader.rs` | หา yt-dlp/ffmpeg, ดึงข้อมูลคลิป, คิวโหลดทีละงาน, ยกเลิก |
 | `src-tauri/src/settings.rs` | จำโฟลเดอร์ปลายทาง/ชนิดไฟล์ (`%APPDATA%\BossKung Downloader\settings.json`) |
 | `src-tauri/src/subtitle.rs` | ซับอัตโนมัติ: แปลงเสียงเป็น 16 kHz, ตัดเป็นท่อนไม่เกิน 10 วิตรงที่เงียบ, ถอดเสียงด้วย whisper.cpp (Vulkan) + โมเดล Thonburian, บันทึก .srt |
-| `src-tauri/src/burn.rs` | ฝังซับลงวิดีโอด้วย FFmpeg (libass) + ภาพตัวอย่างเฟรมจริง, NVENC ถ้ามี ไม่งั้น x264 |
+| `src-tauri/src/burn.rs` | ฝังซับลงวิดีโอด้วย FFmpeg (libass) + ภาพตัวอย่างเฟรมจริง, NVENC ถ้ามี ไม่งั้น x264; ซับพื้นใส .mov (QuickTime Animation + alpha) ไว้วางทับคลิปใน Premiere / CapCut |
 | `ui/subs.js` | ซับ: รวมชิ้นข้อความเป็นคำไทย, จัดบรรทัด, แก้ไข, SRT, สไตล์ → ASS (คาราโอเกะ / คำเด้ง / Text hook) (พอร์ตจาก CutKit, เทสต์ `node --test ui/test/`) |
 | `ui/fonts/` | ฟอนต์ Kanit / Prompt (OFL) สำหรับซับที่ฝังลงวิดีโอ |
 | `src-tauri/src/main.rs` | คำสั่งที่หน้าจอเรียกใช้ |
