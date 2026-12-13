@@ -1657,7 +1657,7 @@ function setBgState(j, ev) {
   switch (ev.state) {
     case 'queued': status.textContent = 'รอคิว…'; meta.textContent = 'รอคิว'; break;
     case 'pack': status.textContent = `กำลังโหลดโมเดลตัดพื้นหลัง (ครั้งแรก) ${Math.floor(ev.pct || 0)}%`; meta.textContent = 'กำลังโหลดโมเดล'; break;
-    case 'working': status.textContent = 'กำลังตัดพื้นหลังและเก็บรายละเอียดขอบ… (ประมาณ 5 วินาที)'; meta.textContent = 'กำลังตัดพื้นหลัง'; break;
+    case 'working': status.textContent = 'กำลังตัดพื้นหลัง…'; meta.textContent = 'กำลังตัดพื้นหลัง'; break;
     case 'done':
       j.out = ev.out;
       j.size = ev.width ? `${ev.width}×${ev.height}` : '';
@@ -1913,12 +1913,11 @@ function devStub() {
             bgPack = true;
             if (stopped.has('b' + id)) return fireB({ state: 'cancelled' });
             fireB({ state: 'working' });
-            await new Promise((r) => setTimeout(r, 700));
+            await new Promise((r) => setTimeout(r, /scan/.test(location.search) ? 60000 : 4000));
             const out = args.path + '.cut.png';
             window.__demoSrc[out] = window.__demoCut[args.path] || window.__demoSrc[args.path];
             fireB({ state: 'done', device: 'Gpu', out, width: 1600, height: 1200 });
           });
-          setTimeout(() => fireB({ state: 'queued' }), 0);
           return id;
         }
         if (cmd === 'set_presence') { window.__presence = args.status; return; } // preview: inspect what Discord would show
