@@ -522,7 +522,7 @@ pub fn adds_up(parts_sum: &[Vec<f32>; 2], mix: [&[f32]; 2]) -> bool {
 
 // ---------- audio in / out (FFmpeg) ----------
 
-fn ffmpeg(tools: &Tools) -> Result<Command, String> {
+pub(crate) fn ffmpeg(tools: &Tools) -> Result<Command, String> {
     let exe = tools.ffmpeg_dir.as_ref().map(|d| d.join("ffmpeg.exe")).filter(|p| p.is_file()).ok_or("ไม่พบ FFmpeg — ไปที่ ☰ → ส่วนประกอบที่จำเป็น")?;
     let mut c = Command::new(exe);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

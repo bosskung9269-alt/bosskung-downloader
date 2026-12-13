@@ -76,6 +76,24 @@ LaMa (big-lama) - object / watermark removal for "ลบสิ่งของ" (
   Full license text: https://www.apache.org/licenses/LICENSE-2.0
   Downloaded on first use of "ลบสิ่งของ".
 
+whisper.cpp v1.9.6 - speech recognition for "ซับอัตโนมัติ" (models\whisper-cli-vk.exe)
+  https://github.com/ggml-org/whisper.cpp
+  License: MIT. Copyright (c) 2023-2026 The ggml authors.
+  Built by BossKung Downloader with the Vulkan backend and the C runtime linked in, unchanged
+  otherwise (tools/whisper/build.ps1). Full license text:
+  https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE
+  Downloaded on first use of "ซับอัตโนมัติ".
+
+Thonburian Whisper large-v3 - Thai speech model for "ซับอัตโนมัติ" (models\ggml-th-large-v3-q5_0.bin)
+  https://huggingface.co/biodatlab/whisper-th-large-v3-combined
+  License: Apache License 2.0. Thonburian Whisper by Atirut Boribalburephan, Zaw Htet Aung,
+  Knot Pipatsrisawat and Titipat Achakulvisut (biodatlab), fine-tuned from OpenAI Whisper large-v3
+  (MIT, Copyright (c) 2022 OpenAI).
+  Changed by BossKung Downloader: converted to the whisper.cpp format with
+  models/convert-h5-to-ggml.py and quantized to q5_0 with whisper-quantize; nothing else.
+  Full license text: https://www.apache.org/licenses/LICENSE-2.0
+  Downloaded on first use of "ซับอัตโนมัติ".
+
 ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
   https://github.com/microsoft/onnxruntime
   License: MIT. Copyright (c) Microsoft Corporation.

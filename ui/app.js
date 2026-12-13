@@ -606,6 +606,7 @@ function addJob(id, info, what, audioFmt) {
   el.querySelector('.act-cancel').onclick = () => invoke('cancel_download', { id });
   el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.file || state.settings.save_dir });
   el.querySelector('.act-remove').onclick = () => { el.remove(); state.jobs.delete(id); refreshEmpty(); };
+  el.querySelector('.act-sub').onclick = () => { if (j.file) { showPage('sub'); subOpen(j.file, j.title); } };
   state.jobs.set(id, j);
   $('queue').prepend(el);
   setJobState(j, { state: 'queued' });
@@ -638,6 +639,7 @@ function setJobState(j, ev) {
   const running = ev.state === 'queued' || ev.state === 'downloading' || ev.state === 'processing';
   el.querySelector('.act-cancel').classList.toggle('hidden', !running);
   el.querySelector('.act-open').classList.toggle('hidden', ev.state !== 'done');
+  el.querySelector('.act-sub').classList.toggle('hidden', ev.state !== 'done' || !AUDIO_EXT.test(ev.file || j.file || ''));
   el.querySelector('.act-remove').classList.toggle('hidden', running);
 
   switch (ev.state) {
@@ -687,8 +689,8 @@ function onJobEvent(ev) {
 let busySince = null;
 function pushPresence() {
   const s = state.settings;
-  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : []), ...(state.upJobs ? state.upJobs.values() : []), ...(state.ipJob ? [state.ipJob] : [])];
-  const running = all.filter((j) => (j.bg || j.up || j.ip ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
+  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : []), ...(state.upJobs ? state.upJobs.values() : []), ...(state.ipJob ? [state.ipJob] : []), ...(state.subJob ? [state.subJob] : [])];
+  const running = all.filter((j) => (j.bg || j.up || j.ip || j.sub ? ['pack', 'audio', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
   const waiting = all.filter((j) => j.state === 'queued').length;
   let details = 'ว่างอยู่', line = '';
   if (running.length) {
@@ -696,7 +698,7 @@ function pushPresence() {
     const first = running[0];
     const stems = running.every((j) => j.stems);
     if (running.length === 1 && !s.discord_hide_title && first.title) {
-      details = (first.ip ? 'กำลังลบสิ่งของในรูป: ' : first.up ? 'กำลังขยายรูป: ' : first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
+      details = (first.sub ? 'กำลังทำซับ: ' : first.ip ? 'กำลังลบสิ่งของในรูป: ' : first.up ? 'กำลังขยายรูป: ' : first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
     } else {
       details = running.every((j) => j.up) ? `กำลังขยายรูป ${running.length} รูป` : running.every((j) => j.bg) ? `กำลังตัดพื้นหลัง ${running.length} รูป` : stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
     }
@@ -1160,6 +1162,9 @@ function showPage(page) {
   $('pageBg').classList.toggle('hidden', page !== 'bg');
   $('pageUp').classList.toggle('hidden', page !== 'up');
   $('pageIp').classList.toggle('hidden', page !== 'ip');
+  $('pageSub').classList.toggle('hidden', page !== 'sub');
+  if (page === 'sub' && typeof subRefresh === 'function') subRefresh();
+  if (page !== 'sub' && typeof sub !== 'undefined') $('subVideo').pause();
   if (page === 'ip' && typeof ipRefresh === 'function') ipRefresh();
   if (page === 'up' && typeof upRefresh === 'function') upRefresh();
   if (page === 'bg' && typeof bgRefresh === 'function') bgRefresh();
@@ -1222,7 +1227,7 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop')];
+const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop'), $('subDrop')];
 listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
 listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
@@ -1234,6 +1239,7 @@ listen('tauri://drag-drop', (e) => {
   if (pics.length) { showPage('bg'); bgAdd(pics); return; }
   const p = paths.find((x) => AUDIO_EXT.test(x));
   if (!p) return;
+  if (!$('pageSub').classList.contains('hidden')) { subOpen(p); return; }
   showPage('stems');
   stemSetSource({ value: p, title: fileName(p), link: false });
 });
@@ -2515,6 +2521,304 @@ checkTools().then((v) => { if (v) updateYtdlp(true, v); });
 setTimeout(() => checkAppUpdate(true), 3000);
 $('url').focus();
 
+// ---------- ซับอัตโนมัติ: Thai Whisper on the graphics card -> lines to fix -> .srt next to the clip ----------
+const sub = {
+  path: null, name: '', job: null, t0: 0, cues: [], hist: [], redo: [], saved: null, dirty: false,
+  view: 'start', on: -1, raf: 0,
+};
+const SUB_AUDIO_ONLY = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma)$/i;
+const subStamp = (t) => { const m = Math.floor(t / 60); return `${String(m).padStart(2, '0')}:${(t - m * 60).toFixed(1).padStart(4, '0')}`; };
+const subDir = (p) => p.replace(/[\\/][^\\/]*$/, '');
+
+function subView(v) {
+  sub.view = v;
+  $('subStart').classList.toggle('hidden', v !== 'start');
+  $('subWork').classList.toggle('hidden', v !== 'work');
+  $('subEditor').classList.toggle('hidden', v !== 'edit');
+  if (v !== 'edit') $('subVideo').pause();
+}
+
+async function subRefresh() {
+  if (!$('subWords').value) $('subWords').value = localStorage.getItem('subWords') || '';
+  $('subUndo').disabled = !sub.hist.length;
+  $('subRedo').disabled = !sub.redo.length;
+  try {
+    const miss = await invoke('sub_missing');
+    $('subNote').textContent = (miss > 0 ? `ครั้งแรกต้องโหลดโมเดลถอดเสียงไทย ~${(miss / 1073741824).toFixed(1)} GB (ครั้งเดียว) · ` : '')
+      + 'ใช้การ์ดจอช่วยฟัง (ถ้ามี) คลิป 1 นาทีใช้ไม่ถึงครึ่งนาที · ทำงานในเครื่องนี้ทั้งหมด ไม่ส่งเสียงออกไปไหน';
+  } catch { $('subNote').textContent = ''; }
+}
+
+async function subKeepWork(what) {
+  if (!sub.dirty || !sub.cues.length) return true;
+  return askModal({ title: what, icon: '💬', ok: 'ทำต่อ', text: 'ซับที่แก้ไว้ยังไม่ได้บันทึก ถ้าทำต่อ ที่แก้ไว้จะหายไป' });
+}
+
+// title: the name for the .srt (clips sent from the download list keep their title)
+async function subOpen(path, title) {
+  if (!path || !AUDIO_EXT.test(path) || sub.job) return;
+  if (!(await subKeepWork('เปิดคลิปใหม่?'))) return;
+  await invoke('sub_open', { path }).catch(() => {});
+  $('subReady').classList.add('hidden');
+  Object.assign(sub, { path, name: title || fileName(path), cues: [], hist: [], redo: [], saved: null, dirty: false, on: -1 });
+  const v = $('subVideo');
+  v.src = fileSrc(path);
+  v.closest('.sub-screen').classList.toggle('audio', SUB_AUDIO_ONLY.test(path));
+  subGo();
+}
+
+async function subGo() {
+  if (!sub.path || sub.job) return;
+  const miss = await invoke('sub_missing').catch(() => 0);
+  if (miss > 0) {
+    const yes = await askModal({
+      title: 'ต้องโหลดโมเดลถอดเสียงก่อน', icon: '⬇', ok: 'โหลดและเริ่ม',
+      text: 'ใช้ซับอัตโนมัติครั้งแรก ต้องโหลดโมเดล AI ถอดเสียงภาษาไทยก่อน โหลดครั้งเดียว ครั้งต่อไปใช้ได้ทันที',
+      detail: `ประมาณ ${(miss / 1073741824).toFixed(1)} GB`,
+    });
+    if (!yes) { subView(sub.cues.length ? 'edit' : 'start'); return; }
+  }
+  const words = $('subWords').value.trim();
+  localStorage.setItem('subWords', words);
+  $('subWorkName').textContent = sub.name;
+  subWork('รอคิว…', 0);
+  subView('work');
+  sub.t0 = performance.now();
+  sub.job = await invoke('sub_start', { path: sub.path, words });
+  state.subJob = { sub: true, state: 'working', title: sub.name };
+  pushPresence();
+}
+
+function subWork(text, pct) {
+  $('subWorkText').textContent = text;
+  $('subWorkFill').parentElement.classList.toggle('hidden', pct == null);
+  $('subWorkFill').style.width = (pct || 0) + '%';
+}
+
+function subEnd() {
+  sub.job = null;
+  state.subJob = null;
+  pushPresence();
+}
+
+listen('sub-job', (e) => {
+  const ev = e.payload;
+  if (ev.id !== sub.job) return;
+  if (state.subJob) { state.subJob.state = ev.state; state.subJob.percent = ev.pct; }
+  switch (ev.state) {
+    case 'queued': subWork('รอคิว…', 0); break;
+    case 'pack': subWork(`กำลังโหลดโมเดลถอดเสียง (ครั้งแรก) ${Math.floor(ev.pct || 0)}%`, ev.pct || 0); break;
+    case 'audio': subWork('กำลังอ่านเสียงจากคลิป…', null); break;
+    case 'working': subWork([`กำลังฟังและถอดเสียง ${Math.floor(ev.pct || 0)}%`, bgDevice(ev.device)].filter(Boolean).join(' · '), ev.pct || 0); break;
+    case 'done': {
+      subEnd();
+      Object.assign(sub, { cues: Subs.fromPieces(ev.pieces || []), hist: [], redo: [], saved: null, dirty: false, on: -1 });
+      const took = ((performance.now() - sub.t0) / 1000).toFixed(0);
+      $('subName').textContent = sub.name;
+      $('subMeta').textContent = [`คลิปยาว ${fmtTime(ev.duration)}`, `ถอดเสียงใน ${took} วิ`, bgDevice(ev.device)].filter(Boolean).join(' · ');
+      $('subOpen').classList.add('hidden');
+      subView('edit');
+      subRender();
+      break;
+    }
+    case 'error':
+      subEnd();
+      subView(sub.cues.length ? 'edit' : 'start');
+      showModal('ถอดเสียงไม่สำเร็จ', 'ลองใหม่อีกครั้ง หรือเลือกไฟล์อื่น', String(ev.error || ''), true);
+      break;
+    case 'cancelled':
+      subEnd();
+      subView(sub.cues.length ? 'edit' : 'start');
+      break;
+  }
+  pushPresence();
+});
+
+function subEdit(fn) {
+  sub.hist.push(sub.cues);
+  if (sub.hist.length > 200) sub.hist.shift();
+  sub.redo = [];
+  sub.cues = fn(sub.cues);
+  sub.dirty = true;
+  sub.saved = null;
+  $('subOpen').classList.add('hidden');
+  subRender();
+}
+
+function subUndo(back) {
+  const from = back ? sub.hist : sub.redo, to = back ? sub.redo : sub.hist;
+  if (!from.length) return;
+  to.push(sub.cues);
+  sub.cues = from.pop();
+  sub.dirty = true;
+  subRender();
+}
+
+function subRender(focusId, caret) {
+  const list = $('subList');
+  list.textContent = '';
+  sub.on = -1;
+  $('subCount').textContent = sub.cues.length ? `${sub.cues.length} บรรทัด` : '';
+  $('subUndo').disabled = !sub.hist.length;
+  $('subRedo').disabled = !sub.redo.length;
+  $('subSave').disabled = !sub.cues.length;
+  if (!sub.cues.length) {
+    const p = document.createElement('p');
+    p.className = 'empty muted';
+    p.textContent = 'ไม่ได้ยินเสียงพูดในคลิปนี้';
+    list.append(p);
+    subLive();
+    return;
+  }
+  sub.cues.forEach((c) => {
+    const row = document.createElement('div');
+    row.className = 'sub-row';
+    row.dataset.id = c.id;
+    const time = document.createElement('div');
+    time.className = 'sub-time';
+    time.title = 'เล่นตรงนี้';
+    time.innerHTML = `${subStamp(c.start)}<br><span class="muted">${subStamp(c.end)}</span>`;
+    time.onclick = () => subSeek(c.start, true);
+    const ta = document.createElement('textarea');
+    ta.className = 'sub-text';
+    ta.rows = 1;
+    ta.spellcheck = false;
+    ta.value = c.text;
+    ta.onfocus = () => subSeek(c.start, false);
+    ta.oninput = () => subFit(ta);
+    ta.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (e.shiftKey) {
+        const at = ta.selectionStart, id = c.id;
+        const changed = ta.value.trim() !== c.text;
+        subEdit((cs) => Subs.splitAt(changed ? Subs.setText(cs, id, ta.value) : cs, id, at));
+        const i = sub.cues.findIndex((x) => x.id === id);
+        subFocus(sub.cues[i + 1] && sub.cues[i + 1].id, 0);
+      } else {
+        const next = row.nextElementSibling;
+        subCommit(c, ta.value, next && next.dataset.id);
+      }
+    };
+    ta.onblur = (e) => {
+      const to = e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.sub-row');
+      if (ta.value.trim() !== c.text) subCommit(c, ta.value, to && e.relatedTarget.classList.contains('sub-text') ? to.dataset.id : null);
+    };
+    const acts = document.createElement('div');
+    acts.className = 'sub-acts';
+    const btn = (label, title, fn) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.onmousedown = (e) => e.preventDefault(); b.onclick = fn; acts.append(b); };
+    btn('−0.1', 'ให้บรรทัดนี้ขึ้นเร็วขึ้น 0.1 วิ', () => subEdit((cs) => Subs.shift(cs, c.id, -0.1)));
+    btn('+0.1', 'ให้บรรทัดนี้ขึ้นช้าลง 0.1 วิ', () => subEdit((cs) => Subs.shift(cs, c.id, 0.1)));
+    btn('⤓', 'รวมกับบรรทัดถัดไป', () => subEdit((cs) => Subs.mergeNext(cs, c.id)));
+    btn('✕', 'ลบบรรทัดนี้', () => subEdit((cs) => Subs.remove(cs, c.id)));
+    row.append(time, ta, acts);
+    list.append(row);
+  });
+  list.querySelectorAll('.sub-text').forEach(subFit);
+  subTick(true);
+  if (focusId) subFocus(focusId, caret);
+}
+
+function subCommit(c, text, focusId) {
+  if (text.trim() === c.text) { if (focusId) subFocus(focusId); return; }
+  subEdit((cs) => Subs.setText(cs, c.id, text));
+  if (focusId) subFocus(focusId);
+}
+
+function subFocus(id, caret) {
+  if (!id) return;
+  const ta = $('subList').querySelector(`.sub-row[data-id="${CSS.escape(id)}"] .sub-text`);
+  if (!ta) return;
+  ta.focus();
+  const at = caret == null ? ta.value.length : caret;
+  ta.setSelectionRange(at, at);
+}
+
+function subFit(ta) { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; }
+
+function subSeek(t, play) {
+  const v = $('subVideo');
+  if (!v.src) return;
+  v.currentTime = t + 0.01;
+  if (play) v.play().catch(() => {});
+  subTick(true);
+}
+
+// the line under the playhead: highlighted in the list, and shown on the video with the spoken word lit
+function subTick(force) {
+  const t = $('subVideo').currentTime || 0;
+  const i = sub.cues.findIndex((c) => t >= c.start && t < c.end);
+  if (i !== sub.on || force) {
+    const rows = $('subList').querySelectorAll('.sub-row');
+    if (rows[sub.on]) rows[sub.on].classList.remove('on');
+    sub.on = i;
+    if (rows[i]) {
+      rows[i].classList.add('on');
+      if (!$('subVideo').paused) rows[i].scrollIntoView({ block: 'nearest' });
+    }
+  }
+  subLive(t);
+}
+
+function subLive(t) {
+  const box = $('subLive'), c = sub.cues[sub.on];
+  box.textContent = '';
+  if (!c) return;
+  c.words.forEach((w, k) => {
+    const s = document.createElement('span');
+    s.textContent = (k && /^\s/.test(w.w) ? ' ' : '') + w.w.trim();
+    if (t >= w.s) s.className = 'now';
+    box.append(s);
+  });
+}
+
+(() => {
+  const v = $('subVideo');
+  const loop = () => { subTick(); if (!v.paused) sub.raf = requestAnimationFrame(loop); };
+  v.addEventListener('play', () => { cancelAnimationFrame(sub.raf); loop(); });
+  v.addEventListener('seeked', () => subTick(true));
+  v.addEventListener('pause', () => subTick(true));
+})();
+
+async function subSave() {
+  if (!sub.cues.length) return;
+  try {
+    const file = await invoke('sub_save_srt', { text: Subs.toSrt(sub.cues), dir: subDir(sub.path), name: sub.name });
+    sub.saved = file;
+    sub.dirty = false;
+    $('subOpen').classList.remove('hidden');
+    $('subMeta').textContent = 'บันทึกแล้ว: ' + file.split(/[\\/]/).pop();
+  } catch (e) {
+    showModal('บันทึกไม่สำเร็จ', 'ลองอีกครั้ง', String(e), true);
+  }
+}
+
+$('subPick').onclick = async () => { const p = await invoke('pick_audio_file'); if (p) subOpen(p); };
+$('subCancel').onclick = () => { if (sub.job) invoke('sub_cancel', { id: sub.job }); };
+$('subUndo').onclick = () => subUndo(true);
+$('subRedo').onclick = () => subUndo(false);
+$('subAllBack').onclick = () => subEdit((cs) => Subs.shift(cs, null, -0.1));
+$('subAllFwd').onclick = () => subEdit((cs) => Subs.shift(cs, null, 0.1));
+$('subSave').onclick = subSave;
+$('subOpen').onclick = () => { if (sub.saved) invoke('open_in_explorer', { path: sub.saved }); };
+$('subOther').onclick = async () => { if (await subKeepWork('เปิดคลิปอื่น?')) { sub.dirty = false; $('subReady').classList.add('hidden'); subView('start'); } };
+$('subAgain').onclick = async () => {
+  if (!(await subKeepWork('ถอดเสียงใหม่?'))) return;
+  sub.dirty = false;
+  $('subReadyName').textContent = sub.name;
+  $('subReady').classList.remove('hidden');
+  subView('start');
+  $('subWords').focus();
+};
+$('subRun').onclick = () => { $('subReady').classList.add('hidden'); subGo(); };
+document.addEventListener('keydown', (e) => {
+  if ($('pageSub').classList.contains('hidden') || sub.view !== 'edit' || !$('modal').classList.contains('hidden')) return;
+  if (e.target && e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+  if (e.ctrlKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); subUndo(!e.shiftKey); }
+  else if (e.ctrlKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); subUndo(false); }
+  else if (e.key === ' ') { e.preventDefault(); const v = $('subVideo'); if (v.paused) v.play().catch(() => {}); else v.pause(); }
+});
+
 // ---------- browser preview without Tauri ----------
 function devStub() {
   const handlers = [];
@@ -2535,7 +2839,8 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], scaleHandlers = [], ipHandlers = [];
+  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [];
+  let subNext = 1, subPack = /sub=ready/.test(location.search);
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
   let ipNext = 0, ipPack = /ip=ready/.test(location.search);
   let upNext = 1, upPack = /up=ready/.test(location.search), upChain = Promise.resolve();
@@ -2693,6 +2998,36 @@ function devStub() {
         if (cmd === 'up_cancel') { stopped.add('u' + args.id); return; }
         if (cmd === 'up_discard') return;
         if (cmd === 'up_export') return args.items.map((it) => `${args.dir}\\${it.name} (ขยาย ${it.scale}x).png`);
+        if (cmd === 'sub_missing') return subPack ? 0 : 1125183131;
+        if (cmd === 'sub_open') { window.__demoSrc[args.path] = demoTone(3); return; }
+        if (cmd === 'sub_cancel') { stopped.add('s' + args.id); return; }
+        if (cmd === 'sub_save_srt') { await new Promise((r) => setTimeout(r, 200)); window.__demoSrt = args.text; return args.dir + '\\' + args.name + '.srt'; }
+        if (cmd === 'sub_start') {
+          const id = subNext++;
+          const fireS = (p) => subHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          setTimeout(async () => {
+            fireS({ state: 'queued' });
+            if (!subPack) for (let p = 0; p <= 100; p += 20) { fireS({ state: 'pack', pct: p }); await new Promise((r) => setTimeout(r, 200)); }
+            subPack = true;
+            fireS({ state: 'audio' });
+            await new Promise((r) => setTimeout(r, 300));
+            for (let p = 0; p <= 100; p += 20) {
+              if (stopped.has('s' + id)) return fireS({ state: 'cancelled' });
+              fireS({ state: 'working', pct: p, device: 'Gpu', duration: 20 });
+              await new Promise((r) => setTimeout(r, 200));
+            }
+            // Thai speech as the transcriber gives it: a letter or two per piece, a pause at each space
+            const said = 'สวัสดีครับ วันนี้เราจะมาลองตัดคลิปกัน ขั้นแรกให้เปิดโปรแกรมพรีเมียร์ขึ้นมาก่อน จากนั้นกดปุ่มหาช่วงเงียบแล้วกดตัดเลย ง่ายมากครับ';
+            const pieces = [];
+            let at = 0.4;
+            for (const phrase of said.split(' ')) {
+              for (let k = 0; k < phrase.length; k += 2) { pieces.push({ s: at, e: at + 0.12, w: phrase.slice(k, k + 2) }); at += 0.12; }
+              at += 0.7;
+            }
+            fireS({ state: 'done', pct: 100, device: 'Gpu', duration: 20, pieces });
+          }, 0);
+          return id;
+        }
         if (cmd === 'up_start') {
           const id = upNext++;
           const fireU = (p) => scaleHandlers.forEach((h) => h({ payload: { id, ...p } }));
@@ -2777,6 +3112,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : handlers).push(h); return () => {}; } },
   };
 }

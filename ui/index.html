@@ -51,7 +51,8 @@
     <button class="tab" data-page="stems" role="tab" title="แยกเสียง"><span class="t-ico">🎧</span><span class="t-name">แยกเสียง</span></button>
     <button class="tab" data-page="bg" role="tab" title="ตัดพื้นหลัง"><span class="t-ico">✂️</span><span class="t-name">ตัดพื้นหลัง</span></button>
     <button class="tab" data-page="up" role="tab" title="ขยายรูปให้ชัดด้วย AI"><span class="t-ico">🔍</span><span class="t-name">ขยายรูป</span></button>
-    <button class="tab" data-page="ip" role="tab" title="ลบสิ่งของ / ลายน้ำ ออกจากรูปด้วย AI"><span class="t-ico">🧽</span><span class="t-name">ลบสิ่งของ</span><span class="t-new">ใหม่</span></button>
+    <button class="tab" data-page="ip" role="tab" title="ลบสิ่งของ / ลายน้ำ ออกจากรูปด้วย AI"><span class="t-ico">🧽</span><span class="t-name">ลบสิ่งของ</span></button>
+    <button class="tab" data-page="sub" role="tab" title="ซับไตเติ้ลอัตโนมัติ: ถอดเสียงคลิปเป็นซับ"><span class="t-ico">💬</span><span class="t-name">ซับอัตโนมัติ</span><span class="t-new">ใหม่</span></button>
     <div class="side-gap"></div>
     <button id="sideHistory" class="side-item" title="ประวัติการโหลด"><span class="t-ico">🕘</span><span class="t-name">ประวัติ</span></button>
     <button id="sideSettings" class="side-item" title="ตั้งค่า"><span class="t-ico">⚙️</span><span class="t-name">ตั้งค่า</span></button>
@@ -359,6 +360,69 @@
       <p class="muted ip-tip">เลื่อนลูกกลิ้งเพื่อซูม · กด Space ค้างแล้วลาก หรือคลิกขวาลาก เพื่อเลื่อนรูป · ของชิ้นใหญ่ลบทีละส่วนจะเนียนกว่า · ลบซ้ำได้หลายรอบ</p>
     </section>
   </main>
+
+  <main id="pageSub" class="hidden">
+    <section class="card" id="subStart">
+      <div id="subDrop" class="drop">
+        <div class="drop-icon">💬</div>
+        <b>ลากคลิปวิดีโอหรือไฟล์เสียงมาวางที่นี่</b>
+        <span class="muted">AI ฟังเสียงพูดแล้วทำซับไทยให้ พร้อมเวลาของทุกคำ แก้ได้ แล้วบันทึกเป็น .srt — MP4 · MKV · MOV · WEBM · MP3 · WAV · M4A</span>
+        <div class="drop-row bg-row"><button id="subPick" class="primary">เลือกไฟล์…</button></div>
+      </div>
+      <label class="sub-words">
+        <span><b>คำเฉพาะ</b> <span class="muted">ชื่อคน ชื่อแบรนด์ ศัพท์ที่ AI อาจสะกดผิด (ไม่ใส่ก็ได้)</span></span>
+        <input id="subWords" type="text" placeholder="เช่น BossKung, พรีเมียร์, CapCut" spellcheck="false">
+      </label>
+      <div id="subReady" class="sub-ready hidden">
+        <span class="muted">ถอดเสียงใหม่:</span> <b id="subReadyName"></b>
+        <span class="ip-gap"></span>
+        <button id="subRun" class="primary small">▶ เริ่มถอดเสียง</button>
+      </div>
+      <p id="subNote" class="hint muted"></p>
+    </section>
+
+    <section class="card hidden" id="subWork">
+      <div class="sub-work">
+        <span class="bg-spin"></span>
+        <div class="sub-work-body">
+          <b id="subWorkName"></b>
+          <span id="subWorkText" class="muted"></span>
+          <div class="bar"><div class="fill" id="subWorkFill"></div></div>
+        </div>
+        <button id="subCancel" class="ghost small danger">ยกเลิก</button>
+      </div>
+    </section>
+
+    <section class="card sub-editor hidden" id="subEditor">
+      <div class="ip-bar">
+        <button id="subUndo" class="ghost small" title="ย้อนกลับ (Ctrl+Z)">↶</button>
+        <button id="subRedo" class="ghost small" title="ทำซ้ำ (Ctrl+Y)">↷</button>
+        <span class="sub-k">เลื่อนซับทั้งหมด</span>
+        <button id="subAllBack" class="ghost small" title="ให้ซับทุกบรรทัดขึ้นเร็วขึ้น 0.1 วิ">−0.1 วิ</button>
+        <button id="subAllFwd" class="ghost small" title="ให้ซับทุกบรรทัดขึ้นช้าลง 0.1 วิ">+0.1 วิ</button>
+        <span class="ip-gap"></span>
+        <span id="subCount" class="muted"></span>
+      </div>
+      <div class="sub-main">
+        <div class="sub-player">
+          <div class="sub-screen">
+            <video id="subVideo" controls preload="metadata"></video>
+            <div id="subLive" class="sub-live"></div>
+          </div>
+          <div class="ip-info"><b id="subName"></b><span id="subMeta" class="muted"></span></div>
+        </div>
+        <div id="subList" class="sub-list"></div>
+      </div>
+      <div class="ip-foot">
+        <button id="subOther" class="ghost small">เปิดคลิปอื่น</button>
+        <button id="subAgain" class="ghost small" title="ถอดเสียงใหม่ (เช่น หลังใส่คำเฉพาะเพิ่ม)">↻ ถอดใหม่</button>
+        <span class="ip-gap"></span>
+        <button id="subSave" class="primary small">⬇ บันทึก .srt</button>
+        <button id="subOpen" class="ghost small hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
+      </div>
+      <p class="muted ip-tip">คลิกบรรทัดเพื่อเล่นตรงนั้น · แก้ข้อความแล้วกด Enter · Shift+Enter ตรงไหน = แยกบรรทัดตรงนั้น · ไฟล์ .srt จะอยู่ข้างคลิป ชื่อเดียวกัน โปรแกรมเล่นวิดีโอจะเปิดซับให้เอง</p>
+    </section>
+  </main>
   </div>
   </div>
 
@@ -465,6 +529,7 @@
       </div>
       <div class="job-actions">
         <button class="ghost small act-open hidden">เปิดไฟล์</button>
+        <button class="ghost small act-sub hidden" title="ทำซับอัตโนมัติจากคลิปนี้">💬 ซับ</button>
         <button class="ghost small danger act-cancel">ยกเลิก</button>
         <button class="ghost small act-remove hidden" title="ลบออกจากรายการ">✕</button>
       </div>
@@ -621,6 +686,7 @@
     </div>
   </div>
 
+  <script src="subs.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

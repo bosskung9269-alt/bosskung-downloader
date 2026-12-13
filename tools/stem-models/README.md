@@ -85,3 +85,28 @@ Same output as the original (CPU max 0.0005, DirectML max 0.006 on 0..255). RTX 
 activations overflow and the fill turns to noise. The app cuts each painted spot out at about twice
 its size, fills it at 512 and pastes back only the painted part (soft edge), so the rest of the
 picture is untouched.
+
+## ซับอัตโนมัติ (Thai speech to subtitles)
+
+Engine: whisper.cpp v1.9.6 `whisper-cli`, built by `tools/whisper/build.ps1` with Vulkan (any GPU
+vendor), ggml and the C runtime linked in, OpenMP off: one 44.8 MB exe whose only outside need is
+the driver's `vulkan-1.dll`. Uploaded to models-v1 as `whisper-cli-vk.exe`.
+
+Model: biodatlab/whisper-th-large-v3-combined (Apache-2.0), converted and quantized:
+
+```
+git clone --depth 1 https://github.com/openai/whisper            # mel filters for the script
+python -I whisper.cpp/models/convert-h5-to-ggml.py <hf model folder> whisper <out>   # f16, 3.1 GB
+whisper-quantize <out>/ggml-model.bin ggml-th-large-v3-q5_0.bin q5_0                # 1,081,140,203 bytes
+```
+
+The result is byte-identical to the q5_0 file other people published from the same model, so the
+conversion is reproducible.
+
+How the app runs it: `-l th -bs 1 -dtw large.v3 -nfa -ojf`. Greedy gave the same text as beam 5 on
+test clips. DTW times every token to the moment it is spoken: matches the real pauses to 0.02 s,
+where plain token timestamps were 2.7 s off; it needs flash attention off. Whisper writes at most 224
+tokens per 30 s window and Thai is about one token per letter, so a busy window overflows and
+Whisper skips ahead (a 57 s test lost 27 s). The app cuts the sound into pieces of at most 10 s at
+the quietest 100 ms, skips silent pieces, and passes all pieces to one whisper-cli run (the model
+loads once). RTX 3050: 57 s of speech in 17 s; the processor alone is about 3–5× slower than real time.

@@ -12,6 +12,7 @@ mod progress;
 mod settings;
 mod songid;
 mod stems;
+mod subtitle;
 mod updater;
 
 use downloader::{Manager, Request, Tools};
@@ -28,6 +29,7 @@ struct AppState {
     bg: bgremove::BgQueue,
     up: upscale::UpQueue,
     ip: Arc<inpaint::Eraser>,
+    sub: subtitle::SubQueue,
     pasted: std::sync::atomic::AtomicU64,
 }
 
@@ -335,6 +337,34 @@ fn ip_discard(file: String) {
     inpaint::discard(&file);
 }
 
+/// "ซับอัตโนมัติ": transcribe a video/audio file; progress and the result go out as "sub-job".
+#[tauri::command]
+fn sub_start(path: String, words: String, state: State<'_, AppState>) -> u64 {
+    state.sub.start(path, words)
+}
+
+#[tauri::command]
+fn sub_cancel(id: u64, state: State<'_, AppState>) {
+    state.sub.cancel(id);
+}
+
+/// Bytes to download before the first transcription (0 = ready).
+#[tauri::command]
+fn sub_missing() -> u64 {
+    subtitle::missing_bytes()
+}
+
+/// Lets the page play a clip opened for subtitles.
+#[tauri::command]
+fn sub_open(path: String, app: tauri::AppHandle) {
+    let _ = app.asset_protocol_scope().allow_file(&path);
+}
+
+#[tauri::command]
+async fn sub_save_srt(text: String, dir: String, name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || subtitle::save_srt(&text, &dir, &name)).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn bg_cancel(id: u64, state: State<'_, AppState>) {
     state.bg.cancel(id);
@@ -491,8 +521,9 @@ fn main() {
             let bg = bgremove::BgQueue::new(app.handle().clone());
             let up = upscale::UpQueue::new(app.handle().clone());
             let ip = Arc::new(inpaint::Eraser::new());
+            let sub = subtitle::SubQueue::new(app.handle().clone(), tools.clone());
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, pasted: Default::default() });
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -508,6 +539,11 @@ fn main() {
             ip_erase,
             ip_save,
             ip_discard,
+            sub_start,
+            sub_cancel,
+            sub_missing,
+            sub_open,
+            sub_save_srt,
             bg_cancel,
             bg_missing,
             pick_images,
