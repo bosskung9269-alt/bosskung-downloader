@@ -326,6 +326,95 @@ function dedupe(words) {
   return out;
 }
 
+// ---- styles -> ASS (what FFmpeg/libass burns into the video) ----
+// style: { kind: 'plain' | 'karaoke' | 'pop', font, size (% of the video's short side: the same look on 16:9 and 9:16), color, hi (spoken word),
+//          outline (colour), border (% of font size), pos: 'bottom' | 'middle' | 'top' }
+// hook: { text, dur } shown big in the middle from 0 s, or null
+const STYLE_DEFAULT = { kind: 'karaoke', font: 'Kanit', size: 7, color: '#ffffff', hi: '#ffd84d', outline: '#000000', border: 9, pos: 'bottom' };
+
+// '#rrggbb' -> ASS '&HAABBGGRR' (alpha 00 = solid)
+function assColor(hex, alpha = 0) {
+  const h = String(hex || '#ffffff').replace('#', '').padEnd(6, '0');
+  return ('&H' + alpha.toString(16).padStart(2, '0') + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2)).toUpperCase();
+}
+
+function assTime(t) {
+  const cs = Math.max(0, Math.round(t * 100));
+  const h = Math.floor(cs / 360000), m = Math.floor(cs / 6000) % 60, s = Math.floor(cs / 100) % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${h}:${p(m)}:${p(s)}.${p(cs % 100)}`;
+}
+
+// Braces start ASS commands and a backslash starts an escape: keep them out of spoken text.
+const assText = (s) => String(s).replace(/\\/g, '＼').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\r?\n/g, '\\N');
+
+// A word as it is written in the line: a leading space only where the line has one.
+const wordText = (w, k) => (k && /^\s/.test(w.w) ? ' ' : '') + w.w.trim();
+
+function toAss(cues, style, { w = 1920, h = 1080, hook = null } = {}) {
+  const st = Object.assign({}, STYLE_DEFAULT, style || {});
+  const fs = Math.round(Math.min(w, h) * st.size / 100);
+  const ol = Math.max(1, Math.round(fs * st.border / 100 * 10) / 10);
+  const align = st.pos === 'top' ? 8 : st.pos === 'middle' ? 5 : 2;
+  const mv = Math.round(h * 0.08), ml = Math.round(w * 0.05);
+  const karaoke = st.kind === 'karaoke';
+  // karaoke: Primary = the colour a word fills to, Secondary = before it is spoken
+  const prim = assColor(karaoke ? st.hi : st.color), sec = assColor(st.color);
+  const line = (name, size, primary, secondary, outline, alignment, marginV) =>
+    `Style: ${name},${st.font},${size},${primary},${secondary},${assColor(st.outline)},${assColor(st.outline, 0x80)},-1,0,0,0,100,100,0,0,1,${outline},${Math.round(outline * 0.35 * 10) / 10},${alignment},${ml},${ml},${marginV},1`;
+  const out = [
+    '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${w}`, `PlayResY: ${h}`, 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', 'YCbCr Matrix: TV.709', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    line('Main', fs, prim, sec, ol, align, mv),
+    // the hook sits in the middle, or in the upper part when the lines are in the middle (never on top of them)
+    line('Hook', Math.round(fs * 1.8), assColor(st.hi), assColor(st.hi), Math.round(ol * 1.6 * 10) / 10, st.pos === 'middle' ? 8 : 5, st.pos === 'middle' ? Math.round(h * 0.16) : 0),
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+  const ev = (layer, a, b, name, text) => out.push(`Dialogue: ${layer},${assTime(a)},${assTime(b)},${name},,0,0,0,,${text}`);
+  for (const c of cues) {
+    const words = c.words && c.words.length ? c.words : [{ s: c.start, e: c.end, w: c.text }];
+    if (st.kind === 'karaoke') {
+      // {\kf} fills a word while it is spoken; {\k} holds through the pause after it
+      let text = '{\\fad(60,60)}', at = c.start;
+      words.forEach((wd, k) => {
+        const s = Math.max(at, Math.min(wd.s, c.end)), e = Math.max(s, Math.min(wd.e, c.end));
+        const lead = Math.round((s - at) * 100);
+        if (lead > 0) text += `{\\k${lead}}`;
+        text += `{\\kf${Math.max(1, Math.round((e - s) * 100))}}${assText(wordText(wd, k))}`;
+        at = s + Math.max(1, Math.round((e - s) * 100)) / 100;
+      });
+      ev(0, c.start, c.end, 'Main', text);
+    } else if (st.kind === 'pop') {
+      // one event per word: the whole line, with the word being spoken coloured and popping
+      // (before the first word is spoken the line shows with nothing lit)
+      const lineWith = (lit) => words.map((x, j) => {
+        const s = assText(wordText(x, j));
+        return j === lit ? `{\\c${assColor(st.hi)}\\fscx75\\fscy75\\t(0,110,\\fscx118\\fscy118)\\t(110,220,\\fscx106\\fscy106)}${s}{\\r}` : s;
+      }).join('');
+      const first = Math.max(c.start, Math.min(words[0].s, c.end));
+      if (first - c.start >= 0.05) ev(0, c.start, first, 'Main', lineWith(-1));
+      words.forEach((wd, k) => {
+        const a = k ? Math.max(c.start, wd.s) : first, b = k + 1 < words.length ? Math.min(c.end, words[k + 1].s) : c.end;
+        if (b - a >= 0.01) ev(0, a, b, 'Main', lineWith(k));
+      });
+    } else {
+      ev(0, c.start, c.end, 'Main', '{\\fad(80,80)}' + assText(c.text));
+    }
+  }
+  if (hook && String(hook.text || '').trim()) {
+    const dur = Math.max(0.5, +hook.dur || 3);
+    ev(1, 0, dur, 'Hook', `{\\fad(0,250)\\fscx40\\fscy40\\t(0,170,\\fscx112\\fscy112)\\t(170,280,\\fscx100\\fscy100)}${assText(hook.text.trim())}`);
+  }
+  return out.join('\r\n') + '\r\n';
+}
+
+// Best lines for a Text hook from the subtitles themselves (CutKit's hook finder), as short titles.
+function suggestHooks(cues, count = 3) {
+  const withSrc = cues.map((c) => Object.assign({}, c, { words: c.words.map((w) => Object.assign({}, w, { src: { path: 'clip', t: w.s } })) }));
+  return findHooks(withSrc, { count, skipIntro: 0 }).map((h) => hookTitle(h.text));
+}
+
 // ---- whisper pieces ----
 // BossKung's transcriber gives timed pieces of text (often a letter or two of Thai, or " word").
 // Rebuild real words with the browser's Thai word breaker; each word spans the times of its letters.
@@ -352,7 +441,7 @@ function regroup(pieces) {
 
 const fromPieces = (pieces, opt) => groupWords(regroup(pieces), opt);
 
-const api = { regroup, fromPieces, groupWords, toSrt, visualLength, stamp, joinWords, splitThai, setText, mergeNext, splitAt, shift, remove, makeHook,
+const api = { STYLE_DEFAULT, assColor, assTime, toAss, suggestHooks, regroup, fromPieces, groupWords, toSrt, visualLength, stamp, joinWords, splitThai, setText, mergeNext, splitAt, shift, remove, makeHook,
   findHooks, hookTitle, scoreText, mapWords, dedupe };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Subs = api;

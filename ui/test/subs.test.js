@@ -307,3 +307,46 @@ test('regroup of nothing is nothing', () => {
   assert.deepStrictEqual(S.regroup([]), []);
   assert.deepStrictEqual(S.regroup([{ s: 0, e: 1, w: '  ' }]), []);
 });
+
+// ---- BossKung: ASS for burning into the video ----
+const cue = { id: 'a', start: 1, end: 2.5, text: 'สวัสดี ครับ', words: [{ s: 1.2, e: 1.6, w: 'สวัสดี' }, { s: 1.9, e: 2.3, w: ' ครับ' }] };
+const events = (ass) => ass.split('\r\n').filter((l) => l.startsWith('Dialogue:'));
+
+test('assColor and assTime', () => {
+  assert.strictEqual(S.assColor('#ffd84d'), '&H004DD8FF');
+  assert.strictEqual(S.assColor('#000000', 0x80), '&H80000000');
+  assert.strictEqual(S.assTime(3725.456), '1:02:05.46');
+});
+
+test('karaoke fills each word while it is spoken and holds through pauses', () => {
+  const [d] = events(S.toAss([cue], { kind: 'karaoke' }));
+  assert.ok(d.startsWith('Dialogue: 0,0:00:01.00,0:00:02.50,Main,'));
+  assert.ok(d.endsWith('{\\k20}{\\kf40}สวัสดี{\\k30}{\\kf40} ครับ'), d);
+  const total = [...d.matchAll(/\\kf?(\d+)/g)].reduce((s, m) => s + +m[1], 0);
+  assert.ok(total <= 150, 'karaoke never runs past the line');
+});
+
+test('pop shows the line unlit until the first word, then one event per word with only that word lit', () => {
+  const ev = events(S.toAss([cue], { kind: 'pop' }));
+  assert.strictEqual(ev.length, 3);
+  assert.ok(ev[0].includes('0:00:01.00,0:00:01.20') && ev[0].endsWith(',สวัสดี ครับ'), ev[0]);
+  assert.ok(ev[1].includes('0:00:01.20,0:00:01.90') && /\\c&H[0-9A-F]+.*\}สวัสดี\{\\r\} ครับ$/.test(ev[1]), ev[1]);
+  assert.ok(ev[2].includes('0:00:01.90,0:00:02.50') && ev[2].endsWith('สวัสดี{\\c&H004DD8FF\\fscx75\\fscy75\\t(0,110,\\fscx118\\fscy118)\\t(110,220,\\fscx106\\fscy106)} ครับ{\\r}'), ev[2]);
+});
+
+test('plain text, escaping, size from the video height, position and the hook', () => {
+  const ass = S.toAss([{ id: 'b', start: 0, end: 1, text: 'a{b}\\c', words: [] }], { kind: 'plain', size: 10, pos: 'top', font: 'Prompt' }, { w: 1080, h: 1920, hook: { text: 'ห้ามพลาด\nคลิปนี้', dur: 2 } });
+  assert.ok(ass.includes('PlayResX: 1080\r\nPlayResY: 1920'));
+  assert.ok(/Style: Main,Prompt,108,.*,8,54,54,154,1/.test(ass), ass); // 10% of the short side
+  assert.ok(/Style: Hook,Prompt,194,.*,5,54,54,0,1/.test(ass), ass);
+  assert.ok(/Style: Hook,.*,8,54,54,307,1/.test(S.toAss([], { pos: 'middle' }, { w: 1080, h: 1920 })), 'hook moves up when the lines are in the middle');
+  const ev = events(ass);
+  assert.ok(ev[0].endsWith('{\\fad(80,80)}a(b)＼c'));
+  assert.ok(ev[1].startsWith('Dialogue: 1,0:00:00.00,0:00:02.00,Hook,') && ev[1].endsWith('ห้ามพลาด\\Nคลิปนี้'), ev[1]);
+});
+
+test('suggestHooks gives short titles from the lines', () => {
+  const cues = S.fromPieces([{ s: 0, e: 0.4, w: 'สวัสดีครับ' }, { s: 4, e: 6, w: 'ความลับที่ไม่มีใครบอกคุณ' }, { s: 6, e: 8, w: 'เรื่องเงิน' }]);
+  const h = S.suggestHooks(cues);
+  assert.ok(h.length >= 1 && h[0].includes('ความลับ'), JSON.stringify(h));
+});

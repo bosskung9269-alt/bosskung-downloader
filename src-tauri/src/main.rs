@@ -13,6 +13,7 @@ mod settings;
 mod songid;
 mod stems;
 mod subtitle;
+mod burn;
 mod updater;
 
 use downloader::{Manager, Request, Tools};
@@ -30,6 +31,9 @@ struct AppState {
     up: upscale::UpQueue,
     ip: Arc<inpaint::Eraser>,
     sub: subtitle::SubQueue,
+    burner: burn::Burner,
+    /// Kanit / Prompt from the page's files, for burning subtitles
+    fonts: Arc<Vec<(String, Vec<u8>)>>,
     pasted: std::sync::atomic::AtomicU64,
 }
 
@@ -360,6 +364,26 @@ fn sub_open(path: String, app: tauri::AppHandle) {
     let _ = app.asset_protocol_scope().allow_file(&path);
 }
 
+/// One frame at `t` with the subtitles (ASS from the page) drawn, as the burned video will show it.
+#[tauri::command]
+async fn sub_preview(path: String, ass: String, t: f64, state: State<'_, AppState>) -> Result<String, String> {
+    let tools = state.tools.read().unwrap().clone();
+    let fonts = state.fonts.clone();
+    tauri::async_runtime::spawn_blocking(move || burn::preview(&tools, &fonts, &path, &ass, t)).await.map_err(|e| e.to_string())?
+}
+
+/// Burns the subtitles into "<name> (ซับ).mp4" next to the clip; progress goes out as "sub-burn".
+#[tauri::command]
+fn sub_burn(path: String, ass: String, name: String, duration: f64, app: tauri::AppHandle, state: State<'_, AppState>) -> u64 {
+    let tools = state.tools.read().unwrap().clone();
+    state.burner.start(app, tools, state.fonts.clone(), path, ass, name, duration)
+}
+
+#[tauri::command]
+fn sub_burn_cancel(id: u64, state: State<'_, AppState>) {
+    state.burner.cancel(id);
+}
+
 #[tauri::command]
 async fn sub_save_srt(text: String, dir: String, name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || subtitle::save_srt(&text, &dir, &name)).await.map_err(|e| e.to_string())?
@@ -522,8 +546,10 @@ fn main() {
             let up = upscale::UpQueue::new(app.handle().clone());
             let ip = Arc::new(inpaint::Eraser::new());
             let sub = subtitle::SubQueue::new(app.handle().clone(), tools.clone());
+            let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
+            let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, pasted: Default::default() });
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), fonts, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -544,6 +570,9 @@ fn main() {
             sub_missing,
             sub_open,
             sub_save_srt,
+            sub_preview,
+            sub_burn,
+            sub_burn_cancel,
             bg_cancel,
             bg_missing,
             pick_images,

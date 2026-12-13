@@ -2524,7 +2524,9 @@ $('url').focus();
 // ---------- ซับอัตโนมัติ: Thai Whisper on the graphics card -> lines to fix -> .srt next to the clip ----------
 const sub = {
   path: null, name: '', job: null, t0: 0, cues: [], hist: [], redo: [], saved: null, dirty: false,
-  view: 'start', on: -1, raf: 0,
+  view: 'start', on: -1, raf: 0, burn: null, burned: null, shotTimer: 0, shotAt: null,
+  style: Object.assign({}, Subs.STYLE_DEFAULT, JSON.parse(localStorage.getItem('subStyle') || '{}')),
+  hook: Object.assign({ on: false, text: '', dur: 3 }, JSON.parse(localStorage.getItem('subHook') || '{}')),
 };
 const SUB_AUDIO_ONLY = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma)$/i;
 const subStamp = (t) => { const m = Math.floor(t / 60); return `${String(m).padStart(2, '0')}:${(t - m * 60).toFixed(1).padStart(4, '0')}`; };
@@ -2556,11 +2558,13 @@ async function subKeepWork(what) {
 
 // title: the name for the .srt (clips sent from the download list keep their title)
 async function subOpen(path, title) {
-  if (!path || !AUDIO_EXT.test(path) || sub.job) return;
+  if (!path || !AUDIO_EXT.test(path) || sub.job || sub.burn) return;
   if (!(await subKeepWork('เปิดคลิปใหม่?'))) return;
   await invoke('sub_open', { path }).catch(() => {});
   $('subReady').classList.add('hidden');
-  Object.assign(sub, { path, name: title || fileName(path), cues: [], hist: [], redo: [], saved: null, dirty: false, on: -1 });
+  Object.assign(sub, { path, name: title || fileName(path), cues: [], hist: [], redo: [], saved: null, dirty: false, on: -1, burned: null });
+  $('subBurnBox').classList.add('hidden');
+  $('subBurn').classList.toggle('hidden', SUB_AUDIO_ONLY.test(path));
   const v = $('subVideo');
   v.src = fileSrc(path);
   v.closest('.sub-screen').classList.toggle('audio', SUB_AUDIO_ONLY.test(path));
@@ -2619,6 +2623,7 @@ listen('sub-job', (e) => {
       $('subOpen').classList.add('hidden');
       subView('edit');
       subRender();
+      subHookTips();
       break;
     }
     case 'error':
@@ -2716,6 +2721,7 @@ function subRender(focusId, caret) {
   });
   list.querySelectorAll('.sub-text').forEach(subFit);
   subTick(true);
+  subShot();
   if (focusId) subFocus(focusId, caret);
 }
 
@@ -2760,24 +2766,152 @@ function subTick(force) {
   subLive(t);
 }
 
+// The CSS look of the subtitles over the video: same sizes as the ASS that gets burned
+// (font size and outline as a share of the video height). When the video stops, the real
+// frame drawn by FFmpeg replaces it (subShot).
+function subLayout() {
+  const v = $('subVideo'), box = $('subFrame');
+  const cw = v.clientWidth, ch = v.clientHeight;
+  const vw = v.videoWidth || cw, vh = v.videoHeight || ch;
+  const k = Math.min(cw / vw, ch / vh) || 1;
+  const w = vw * k, h = vh * k;
+  Object.assign(box.style, { left: (cw - w) / 2 + 'px', top: (ch - h) / 2 + 'px', width: w + 'px', height: h + 'px' });
+  const st = sub.style;
+  const audio = !v.videoWidth;
+  const fs = audio ? 22 : Math.min(w, h) * st.size / 100;
+  const ol = st.border ? Math.max(1, fs * st.border / 100) : 0;
+  const look = (el, size, stroke, color) => Object.assign(el.style, {
+    fontFamily: `"${st.font}", "Leelawadee UI", sans-serif`, fontSize: size + 'px', color,
+    webkitTextStroke: stroke ? `${stroke * 2}px ${st.outline}` : '0',
+    textShadow: stroke ? `${stroke * 0.35}px ${stroke * 0.35}px 0 ${st.outline}80` : 'none',
+  });
+  const live = $('subLive');
+  look(live, fs, ol, st.color);
+  Object.assign(live.style, { top: '', bottom: '', transform: '' });
+  const mv = audio ? 12 : h * 0.08;
+  if (st.pos === 'top') live.style.top = mv + 'px';
+  else if (st.pos === 'middle') { live.style.top = '50%'; live.style.transform = 'translateY(-50%)'; }
+  else live.style.bottom = mv + 'px';
+  const hook = $('subHook');
+  look(hook, fs * 1.8, ol * 1.6, st.hi);
+  Object.assign(hook.style, st.pos === 'middle' ? { top: h * 0.16 + 'px', transform: 'none' } : { top: '', transform: '' });
+}
+
 function subLive(t) {
-  const box = $('subLive'), c = sub.cues[sub.on];
+  const box = $('subLive'), c = sub.cues[sub.on], st = sub.style;
   box.textContent = '';
+  const hook = $('subHook');
+  hook.textContent = sub.hook.on && t != null && t < sub.hook.dur ? sub.hook.text.trim() : '';
   if (!c) return;
   c.words.forEach((w, k) => {
     const s = document.createElement('span');
     s.textContent = (k && /^\s/.test(w.w) ? ' ' : '') + w.w.trim();
-    if (t >= w.s) s.className = 'now';
+    const next = c.words[k + 1];
+    if (st.kind === 'karaoke' && t >= w.s) s.style.color = st.hi;
+    if (st.kind === 'pop' && t >= w.s && !(next && t >= next.s)) { s.style.color = st.hi; s.className = 'pop'; }
     box.append(s);
   });
+}
+
+function subAss() {
+  const v = $('subVideo');
+  return Subs.toAss(sub.cues, sub.style, {
+    w: v.videoWidth || 1920, h: v.videoHeight || 1080,
+    hook: sub.hook.on ? { text: sub.hook.text, dur: sub.hook.dur } : null,
+  });
+}
+
+// When the video is stopped: ask FFmpeg for this exact frame with the subtitles burned in.
+function subShot() {
+  clearTimeout(sub.shotTimer);
+  const v = $('subVideo');
+  if (!v.paused || !v.videoWidth || !sub.cues.length || sub.view !== 'edit') return subShotHide();
+  sub.shotTimer = setTimeout(async () => {
+    const at = v.currentTime, ask = sub.shotAt = {};
+    try {
+      const png = await invoke('sub_preview', { path: sub.path, ass: subAss(), t: at });
+      if (ask !== sub.shotAt || !v.paused || !png) return;
+      const img = $('subShot');
+      img.onload = () => {
+        if (ask !== sub.shotAt || !v.paused) return;
+        img.classList.remove('hidden');
+        $('subShotTag').classList.remove('hidden');
+        $('subLive').style.visibility = $('subHook').style.visibility = 'hidden';
+      };
+      img.src = fileSrc(png);
+    } catch { /* the CSS look stays */ }
+  }, 300);
+}
+
+function subShotHide() {
+  sub.shotAt = null;
+  $('subShot').classList.add('hidden');
+  $('subShotTag').classList.add('hidden');
+  $('subLive').style.visibility = $('subHook').style.visibility = '';
+}
+
+// a style or the lines changed: redraw the look, and the real frame if the video is stopped
+function subRestyle() {
+  subShotHide();
+  subLayout();
+  subTick(true);
+}
+
+function subStyleUi() {
+  const st = sub.style;
+  $('subKind').querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === st.kind));
+  $('subPos').querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === st.pos));
+  $('subFont').value = st.font;
+  $('subSize').value = st.size;
+  $('subColor').value = st.color;
+  $('subHi').value = st.hi;
+  $('subOutline').value = st.outline;
+  $('subBorder').value = st.border;
+  $('subHi').closest('label').classList.toggle('hidden', st.kind === 'plain' && !sub.hook.on);
+  $('subHookOn').checked = sub.hook.on;
+  $('subHookBox').classList.toggle('hidden', !sub.hook.on);
+  $('subHookText').value = sub.hook.text;
+  $('subHookDur').value = String(sub.hook.dur);
+}
+
+function subSetStyle(change) {
+  Object.assign(sub.style, change);
+  localStorage.setItem('subStyle', JSON.stringify(sub.style));
+  subStyleUi();
+  subRestyle();
+}
+
+function subSetHook(change) {
+  Object.assign(sub.hook, change);
+  localStorage.setItem('subHook', JSON.stringify({ on: sub.hook.on, dur: sub.hook.dur }));
+  subStyleUi();
+  subRestyle();
+}
+
+function subHookTips() {
+  const box = $('subHookTips');
+  box.textContent = '';
+  const tips = sub.cues.length ? Subs.suggestHooks(sub.cues) : [];
+  tips.forEach((h) => {
+    const b = document.createElement('button');
+    b.textContent = h.replace(/\n/g, ' ');
+    b.title = 'ใช้ข้อความนี้';
+    b.onclick = () => subSetHook({ text: h });
+    box.append(b);
+  });
+  if (!tips.length) box.innerHTML = '<span class="muted">—</span>';
+  if (!sub.hook.text && tips[0]) sub.hook.text = tips[0];
+  subStyleUi();
 }
 
 (() => {
   const v = $('subVideo');
   const loop = () => { subTick(); if (!v.paused) sub.raf = requestAnimationFrame(loop); };
-  v.addEventListener('play', () => { cancelAnimationFrame(sub.raf); loop(); });
-  v.addEventListener('seeked', () => subTick(true));
-  v.addEventListener('pause', () => subTick(true));
+  v.addEventListener('play', () => { subShotHide(); cancelAnimationFrame(sub.raf); loop(); });
+  v.addEventListener('seeked', () => { subTick(true); subShot(); });
+  v.addEventListener('pause', () => { subTick(true); subShot(); });
+  v.addEventListener('loadedmetadata', subLayout);
+  new ResizeObserver(subLayout).observe(v);
 })();
 
 async function subSave() {
@@ -2792,6 +2926,62 @@ async function subSave() {
     showModal('บันทึกไม่สำเร็จ', 'ลองอีกครั้ง', String(e), true);
   }
 }
+
+// 🎬 ฝังลงวิดีโอ: a new MP4 next to the clip, the original is left as it is
+async function subBurn() {
+  if (!sub.cues.length || sub.burn) return;
+  const v = $('subVideo');
+  $('subBurnOpen').classList.add('hidden');
+  $('subBurnCancel').classList.remove('hidden');
+  $('subBurnBox').classList.remove('hidden');
+  $('subBurn').disabled = true;
+  subBurnShow('กำลังเริ่ม…', 0);
+  sub.burn = await invoke('sub_burn', { path: sub.path, ass: subAss(), name: sub.name, duration: v.duration || 0 });
+  state.subJob = { sub: true, state: 'working', title: sub.name + ' (ฝังซับ)' };
+  pushPresence();
+}
+
+function subBurnShow(text, pct) {
+  $('subBurnText').textContent = text;
+  $('subBurnFill').style.width = (pct || 0) + '%';
+}
+
+listen('sub-burn', (e) => {
+  const ev = e.payload;
+  if (ev.id !== sub.burn) return;
+  const end = () => { sub.burn = null; state.subJob = null; $('subBurn').disabled = false; $('subBurnCancel').classList.add('hidden'); pushPresence(); };
+  if (ev.state === 'working') {
+    subBurnShow(`กำลังฝังซับ ${Math.floor(ev.pct || 0)}%${ev.encoder === 'NVENC' ? ' · การ์ดจอ' : ''}`, ev.pct);
+    if (state.subJob) state.subJob.percent = ev.pct;
+  } else if (ev.state === 'done') {
+    end();
+    sub.burned = ev.out;
+    subBurnShow('เสร็จแล้ว: ' + ev.out.split(/[\\/]/).pop(), 100);
+    $('subBurnOpen').classList.remove('hidden');
+  } else if (ev.state === 'cancelled') {
+    end();
+    $('subBurnBox').classList.add('hidden');
+  } else if (ev.state === 'error') {
+    end();
+    $('subBurnBox').classList.add('hidden');
+    showModal('ฝังซับไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(ev.error || ''), true);
+  }
+});
+
+$('subBurn').onclick = subBurn;
+$('subBurnCancel').onclick = () => { if (sub.burn) invoke('sub_burn_cancel', { id: sub.burn }); };
+$('subBurnOpen').onclick = () => { if (sub.burned) invoke('open_in_explorer', { path: sub.burned }); };
+$('subKind').onclick = (e) => { const b = e.target.closest('button'); if (b) subSetStyle({ kind: b.dataset.v }); };
+$('subPos').onclick = (e) => { const b = e.target.closest('button'); if (b) subSetStyle({ pos: b.dataset.v }); };
+$('subFont').onchange = (e) => subSetStyle({ font: e.target.value });
+$('subSize').oninput = (e) => subSetStyle({ size: +e.target.value });
+$('subBorder').oninput = (e) => subSetStyle({ border: +e.target.value });
+[['subColor', 'color'], ['subHi', 'hi'], ['subOutline', 'outline']].forEach(([id, k]) => { $(id).oninput = (e) => subSetStyle({ [k]: e.target.value }); });
+$('subStyleReset').onclick = () => subSetStyle(Object.assign({}, Subs.STYLE_DEFAULT));
+$('subHookOn').onchange = (e) => subSetHook({ on: e.target.checked });
+$('subHookText').oninput = (e) => { sub.hook.text = e.target.value; subRestyle(); };
+$('subHookDur').onchange = (e) => subSetHook({ dur: +e.target.value });
+subStyleUi();
 
 $('subPick').onclick = async () => { const p = await invoke('pick_audio_file'); if (p) subOpen(p); };
 $('subCancel').onclick = () => { if (sub.job) invoke('sub_cancel', { id: sub.job }); };
@@ -2839,7 +3029,7 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [];
+  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [], burnHandlers = [];
   let subNext = 1, subPack = /sub=ready/.test(location.search);
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
   let ipNext = 0, ipPack = /ip=ready/.test(location.search);
@@ -3001,6 +3191,22 @@ function devStub() {
         if (cmd === 'sub_missing') return subPack ? 0 : 1125183131;
         if (cmd === 'sub_open') { window.__demoSrc[args.path] = demoTone(3); return; }
         if (cmd === 'sub_cancel') { stopped.add('s' + args.id); return; }
+        if (cmd === 'sub_preview') return null;
+        if (cmd === 'sub_burn_cancel') { stopped.add('b' + args.id); return; }
+        if (cmd === 'sub_burn') {
+          const id = subNext++;
+          window.__demoAss = args.ass;
+          const fireB = (p) => burnHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          setTimeout(async () => {
+            for (let p = 0; p < 100; p += 25) {
+              if (stopped.has('b' + id)) return fireB({ state: 'cancelled' });
+              fireB({ state: 'working', pct: p, encoder: 'NVENC' });
+              await new Promise((r) => setTimeout(r, 250));
+            }
+            fireB({ state: 'done', pct: 100, out: args.path.replace(/[^\\]*$/, '') + args.name + ' (ซับ).mp4', encoder: 'NVENC' });
+          }, 0);
+          return id;
+        }
         if (cmd === 'sub_save_srt') { await new Promise((r) => setTimeout(r, 200)); window.__demoSrt = args.text; return args.dir + '\\' + args.name + '.srt'; }
         if (cmd === 'sub_start') {
           const id = subNext++;
@@ -3112,6 +3318,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : handlers).push(h); return () => {}; } },
   };
 }

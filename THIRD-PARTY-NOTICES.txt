@@ -94,6 +94,11 @@ Thonburian Whisper large-v3 - Thai speech model for "ซับอัตโนม
   Full license text: https://www.apache.org/licenses/LICENSE-2.0
   Downloaded on first use of "ซับอัตโนมัติ".
 
+Kanit and Prompt fonts - for subtitles burned into video (ui\fonts\Kanit-Bold.ttf, Prompt-Bold.ttf)
+  https://github.com/cadsondemak/kanit  https://github.com/cadsondemak/prompt
+  License: SIL Open Font License 1.1 (full text next to the fonts: ui\fonts\Kanit-OFL.txt, Prompt-OFL.txt).
+  Copyright 2020 The Kanit Project Authors; Copyright (c) 2015, Cadson Demak. Unmodified.
+
 ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
   https://github.com/microsoft/onnxruntime
   License: MIT. Copyright (c) Microsoft Corporation.

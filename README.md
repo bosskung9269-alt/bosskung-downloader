@@ -19,7 +19,9 @@
 | `src-tauri/src/downloader.rs` | หา yt-dlp/ffmpeg, ดึงข้อมูลคลิป, คิวโหลดทีละงาน, ยกเลิก |
 | `src-tauri/src/settings.rs` | จำโฟลเดอร์ปลายทาง/ชนิดไฟล์ (`%APPDATA%\BossKung Downloader\settings.json`) |
 | `src-tauri/src/subtitle.rs` | ซับอัตโนมัติ: แปลงเสียงเป็น 16 kHz, ตัดเป็นท่อนไม่เกิน 10 วิตรงที่เงียบ, ถอดเสียงด้วย whisper.cpp (Vulkan) + โมเดล Thonburian, บันทึก .srt |
-| `ui/subs.js` | ซับ: รวมชิ้นข้อความเป็นคำไทย, จัดบรรทัด, แก้ไข, SRT (พอร์ตจาก CutKit, เทสต์ `node --test ui/test/`) |
+| `src-tauri/src/burn.rs` | ฝังซับลงวิดีโอด้วย FFmpeg (libass) + ภาพตัวอย่างเฟรมจริง, NVENC ถ้ามี ไม่งั้น x264 |
+| `ui/subs.js` | ซับ: รวมชิ้นข้อความเป็นคำไทย, จัดบรรทัด, แก้ไข, SRT, สไตล์ → ASS (คาราโอเกะ / คำเด้ง / Text hook) (พอร์ตจาก CutKit, เทสต์ `node --test ui/test/`) |
+| `ui/fonts/` | ฟอนต์ Kanit / Prompt (OFL) สำหรับซับที่ฝังลงวิดีโอ |
 | `src-tauri/src/main.rs` | คำสั่งที่หน้าจอเรียกใช้ |
 | `ui/` | หน้าจอ (เปิด `ui/index.html` ผ่านเว็บเซิร์ฟเวอร์ได้เลย จะใช้ข้อมูลตัวอย่างแทน) |
 | `src-tauri/bin/` | yt-dlp.exe, ffmpeg.exe, ffprobe.exe, deno.exe (ตัวรัน JS ที่ YouTube ต้องใช้) ที่แถมไปกับตัวติดตั้ง (build.ps1 เตรียมให้) |
