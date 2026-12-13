@@ -23,3 +23,17 @@ DirectML with CPU; reference.py compares the app's output with PyTorch Demucs
 The runtime files come unchanged from NuGet: Microsoft.ML.OnnxRuntime.DirectML 1.24.4
 (runtimes/win-x64/native/onnxruntime.dll) and Microsoft.AI.DirectML 1.15.4 (bin/x64-win/DirectML.dll).
 Sizes and SHA-256 of all four files are pinned in src-tauri/src/stems/mod.rs.
+## ตัดพื้นหลัง (background removal)
+
+models/isnet-general-use.onnx is ISNet general-use (xuebinqin/DIS, Apache-2.0) exactly as
+rembg publishes it: https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
+(178,648,008 bytes, SHA-256 60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a,
+pinned in src-tauri/src/bgremove.rs). It runs on DirectML as is: no graph fixes needed.
+
+Input 1x3x1024x1024 (RGB / brightest value - 0.5), output `output_image` 1x1x1024x1024 (already
+sigmoid; stretched to 0-255 and scaled back to the picture's size as its alpha).
+
+Checked on an RTX 3050: 0.12 s a picture on DirectML, 1.0 s on CPU, GPU/CPU masks differ by at
+most 4e-6 (`cargo test live_bgremove -- --ignored --nocapture`, BK_PACK / BK_IMG).
+BiRefNet (MIT) was tried first: its lite ONNX ran out of graphics memory on DirectML (4 GB card)
+and took 20 s a picture on CPU. RMBG-1.4 / 2.0 are not used (non-commercial licence).

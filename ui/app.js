@@ -687,8 +687,8 @@ function onJobEvent(ev) {
 let busySince = null;
 function pushPresence() {
   const s = state.settings;
-  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : [])];
-  const running = all.filter((j) => (j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
+  const all = [...state.jobs.values(), ...(state.stemJobs ? state.stemJobs.values() : []), ...(state.bgJobs ? state.bgJobs.values() : [])];
+  const running = all.filter((j) => (j.bg ? ['pack', 'working'].includes(j.state) : j.stems ? !['queued', 'done', 'error', 'cancelled'].includes(j.state) : ['downloading', 'processing'].includes(j.state)));
   const waiting = all.filter((j) => j.state === 'queued').length;
   let details = 'ว่างอยู่', line = '';
   if (running.length) {
@@ -696,9 +696,9 @@ function pushPresence() {
     const first = running[0];
     const stems = running.every((j) => j.stems);
     if (running.length === 1 && !s.discord_hide_title && first.title) {
-      details = (first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
+      details = (first.bg ? 'กำลังตัดพื้นหลัง: ' : first.stems ? 'กำลังแยกเสียง: ' : 'กำลังโหลด: ') + first.title;
     } else {
-      details = stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
+      details = running.every((j) => j.bg) ? `กำลังตัดพื้นหลัง ${running.length} รูป` : stems ? `กำลังแยกเสียง ${running.length} เพลง` : `กำลังโหลด ${running.length} ไฟล์`;
     }
     const pct = first.state === 'processing' && !first.stems ? 'กำลังจัดการไฟล์' : first.percent != null ? Math.floor(first.percent) + '%' : '';
     line = [pct, running.length === 1 && !s.discord_hide_title ? first.platform : '', waiting ? `รออีก ${waiting}` : ''].filter(Boolean).join(' · ');
@@ -1157,10 +1157,14 @@ function showPage(page) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.page === page));
   $('pageDownload').classList.toggle('hidden', page !== 'download');
   $('pageStems').classList.toggle('hidden', page !== 'stems');
+  $('pageBg').classList.toggle('hidden', page !== 'bg');
+  if (page === 'bg' && typeof bgRefresh === 'function') bgRefresh();
   if (page === 'stems') stemRefresh();
   else pv.pause && pv.pause();
 }
 document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => showPage(t.dataset.page)));
+$('sideHistory').onclick = () => $('historyBtn').click();
+$('sideSettings').onclick = () => $('settingsBtn').click();
 
 // ---------- แยกเสียง ----------
 state.stemJobs = new Map();
@@ -1214,11 +1218,15 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-listen('tauri://drag-enter', () => $('stemDrop').classList.add('over'));
-listen('tauri://drag-leave', () => $('stemDrop').classList.remove('over'));
+const dropZones = () => [$('stemDrop'), $('bgDrop')];
+listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
+listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
-  $('stemDrop').classList.remove('over');
-  const p = ((e.payload && e.payload.paths) || []).find((x) => AUDIO_EXT.test(x));
+  dropZones().forEach((z) => z.classList.remove('over'));
+  const paths = (e.payload && e.payload.paths) || [];
+  const pics = paths.filter((x) => /\.(png|jpe?g|jfif|webp|bmp)$/i.test(x));
+  if (pics.length) { showPage('bg'); bgAdd(pics); return; }
+  const p = paths.find((x) => AUDIO_EXT.test(x));
   if (!p) return;
   showPage('stems');
   stemSetSource({ value: p, title: fileName(p), link: false });
@@ -1321,7 +1329,7 @@ $('stemClearDone').onclick = () => {
 };
 
 // ---------- timeline: every part as a waveform lane, played together; volume / mute / solo each ----------
-const fileSrc = (p) => (window.__TAURI__ && window.__TAURI__.core.convertFileSrc ? window.__TAURI__.core.convertFileSrc(p) : p);
+const fileSrc = (p) => (window.__demoSrc && window.__demoSrc[p]) || (window.__TAURI__ && window.__TAURI__.core.convertFileSrc ? window.__TAURI__.core.convertFileSrc(p) : p);
 const STEM_COLORS = { vocals: '#ff6b6b', no_vocals: '#7c9cff', drums: '#ffb84d', bass: '#7c9cff', guitar: '#5fd38d', piano: '#c58cff', other: '#4fd1d9' };
 const fmtClock = (s) => fmtTime(s || 0) || '0:00';
 
@@ -1553,6 +1561,181 @@ $('exGo').onclick = async () => {
   }
 };
 
+// ---------- ตัดพื้นหลัง: pictures one at a time on the graphics card; saved only with "ดาวน์โหลด" ----------
+state.bgJobs = new Map();
+const IMAGE_EXT = /\.(png|jpe?g|jfif|webp|bmp)$/i;
+const bgDevice = (d) => (d === 'Gpu' ? 'ใช้การ์ดจอ' : d === 'Cpu' ? 'ใช้ CPU' : '');
+
+async function bgRefresh() {
+  $('bgDir').textContent = state.settings.save_dir || '';
+  $('bgDir').title = state.settings.save_dir || '';
+  try {
+    const miss = await invoke('bg_missing');
+    $('bgNote').textContent = miss > 0
+      ? `ครั้งแรกต้องโหลดโมเดลตัดพื้นหลัง ~${Math.round(miss / 1048576)} MB (ครั้งเดียว ใช้ได้ตลอด) · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดรูปไปไหน`
+      : 'ใช้การ์ดจอช่วยอัตโนมัติ (ถ้ามี) · ทำงานในเครื่องนี้ทั้งหมด ไม่อัปโหลดรูปไปไหน';
+  } catch { $('bgNote').textContent = ''; }
+}
+
+// asks once (first use) to download the model, then queues every picture
+async function bgAdd(paths) {
+  paths = paths.filter((p) => IMAGE_EXT.test(p));
+  if (!paths.length) return;
+  const miss = await invoke('bg_missing').catch(() => 0);
+  if (miss > 0) {
+    const yes = await askModal({
+      title: 'ต้องโหลดโมเดลตัดพื้นหลังก่อน', icon: '⬇', ok: 'โหลดและเริ่ม',
+      text: 'ใช้ตัดพื้นหลังครั้งแรก ต้องโหลดโมเดล AI ก่อน โหลดครั้งเดียว ครั้งต่อไปใช้ได้ทันที',
+      detail: `ประมาณ ${Math.round(miss / 1048576)} MB`,
+      facts: [['รูปที่เลือก', `${paths.length} รูป`], ['ใช้การ์ดจอช่วย', 'อัตโนมัติ']],
+    });
+    if (!yes) return;
+  }
+  for (const p of paths) {
+    const id = await invoke('bg_start', { path: p });
+    addBgJob(id, p);
+  }
+  bgRefresh();
+}
+
+function addBgJob(id, path) {
+  let j = state.bgJobs.get(id);
+  if (!j) {
+    const el = $('bgTpl').content.firstElementChild.cloneNode(true);
+    j = { id, el, bg: true, state: 'queued' };
+    el.querySelector('.act-save').onclick = () => bgSave([j]);
+    el.querySelector('.act-open').onclick = () => invoke('open_in_explorer', { path: j.saved });
+    el.querySelector('.act-remove').onclick = () => removeBgJob(j);
+    const view = el.querySelector('.bg-view');
+    const seek = (e) => {
+      const r = view.getBoundingClientRect();
+      view.style.setProperty('--x', Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100)) + '%');
+    };
+    view.addEventListener('pointerdown', (e) => {
+      if (j.state !== 'done') return;
+      view.setPointerCapture(e.pointerId);
+      seek(e);
+      view.onpointermove = seek;
+    });
+    const stop = () => (view.onpointermove = null);
+    view.addEventListener('pointerup', stop);
+    view.addEventListener('pointercancel', stop);
+    state.bgJobs.set(id, j);
+    $('bgList').prepend(el);
+    setBgState(j, { state: 'queued' });
+  }
+  if (path && !j.path) {
+    j.path = path;
+    j.title = fileName(path);
+    j.el.querySelector('.bg-before').src = fileSrc(path);
+    j.el.querySelector('.bg-name').textContent = j.title;
+    j.el.querySelector('.bg-name').title = path;
+  }
+  bgEmpty();
+  return j;
+}
+
+function bgEmpty() {
+  const e = $('bgList').querySelector('.empty');
+  if (e) e.classList.toggle('hidden', state.bgJobs.size > 0);
+  const ready = [...state.bgJobs.values()].filter((j) => j.state === 'done');
+  $('bgSaveAll').classList.toggle('hidden', ready.length < 2);
+  $('bgSaveAll').textContent = `⬇ ดาวน์โหลดทั้งหมด (${ready.length})`;
+}
+
+function setBgState(j, ev) {
+  if (j.state === 'cancelled') return;
+  j.state = ev.state;
+  const el = j.el;
+  el.className = 'bg-card ' + ev.state + (j.saved ? ' saved' : '');
+  const status = el.querySelector('.bg-status');
+  const fill = el.querySelector('.fill');
+  fill.style.width = (ev.pct != null ? ev.pct : 0) + '%';
+  el.querySelector('.act-save').disabled = ev.state !== 'done';
+  el.querySelector('.act-remove').title = ['queued', 'pack', 'working'].includes(ev.state) ? 'ยกเลิก' : 'ลบออกจากรายการ';
+  const meta = el.querySelector('.bg-meta');
+  switch (ev.state) {
+    case 'queued': status.textContent = 'รอคิว…'; meta.textContent = 'รอคิว'; break;
+    case 'pack': status.textContent = `กำลังโหลดโมเดลตัดพื้นหลัง (ครั้งแรก) ${Math.floor(ev.pct || 0)}%`; meta.textContent = 'กำลังโหลดโมเดล'; break;
+    case 'working': status.textContent = 'กำลังตัดพื้นหลัง…'; meta.textContent = 'กำลังตัดพื้นหลัง'; break;
+    case 'done':
+      j.out = ev.out;
+      j.size = ev.width ? `${ev.width}×${ev.height}` : '';
+      el.querySelector('.bg-after').src = fileSrc(ev.out);
+      el.querySelector('.bg-view').style.setProperty('--x', '50%');
+      meta.textContent = [j.size, bgDevice(ev.device), 'ลากเส้นกลางรูปเพื่อเทียบ'].filter(Boolean).join(' · ');
+      bgRefresh(); // the model is here now
+      break;
+    case 'error': status.textContent = ev.error || 'ตัดพื้นหลังไม่สำเร็จ'; meta.textContent = 'ไม่สำเร็จ'; break;
+  }
+  bgEmpty();
+}
+
+listen('bg-job', (e) => {
+  const ev = e.payload;
+  const j = state.bgJobs.get(ev.id) || addBgJob(ev.id, null);
+  setBgState(j, ev);
+  pushPresence();
+});
+
+function removeBgJob(j, keepEmpty) {
+  if (['queued', 'pack', 'working'].includes(j.state)) invoke('bg_cancel', { id: j.id });
+  j.state = 'cancelled';
+  if (j.out) invoke('bg_discard', { file: j.out });
+  if (j.path) invoke('bg_discard', { file: j.path }); // only a pasted picture lives in the work folder
+  j.el.remove();
+  state.bgJobs.delete(j.id);
+  if (!keepEmpty) bgEmpty();
+  pushPresence();
+}
+
+async function bgSave(jobs) {
+  jobs = jobs.filter((j) => j.state === 'done');
+  if (!jobs.length) return;
+  const btns = jobs.map((j) => j.el.querySelector('.act-save'));
+  btns.forEach((b) => { b.disabled = true; b.textContent = 'กำลังบันทึก…'; });
+  try {
+    const saved = await invoke('bg_export', { items: jobs.map((j) => ({ path: j.out, name: j.title || 'รูป' })), dir: state.settings.save_dir });
+    jobs.forEach((j, i) => {
+      j.saved = saved[i];
+      j.el.classList.add('saved');
+      j.el.querySelector('.act-open').classList.remove('hidden');
+      j.el.querySelector('.bg-meta').textContent = '✓ บันทึกแล้ว · ' + saved[i].split(/[\\/]/).pop();
+      j.el.querySelector('.bg-meta').title = saved[i];
+    });
+    if (jobs.length > 1) showModal('ดาวน์โหลดเสร็จแล้ว', `บันทึก ${jobs.length} รูปเป็น PNG พื้นใสแล้ว`, state.settings.save_dir);
+  } catch (e) {
+    showModal('ดาวน์โหลดไม่สำเร็จ', 'ลองใหม่อีกครั้ง', String(e), true);
+  } finally {
+    btns.forEach((b) => { b.disabled = false; b.textContent = '⬇ PNG'; });
+  }
+}
+
+$('bgPick').onclick = async () => bgAdd((await invoke('pick_images')) || []);
+$('bgPickDir').onclick = async () => { await pickDir(); bgRefresh(); };
+$('bgSaveAll').onclick = () => bgSave([...state.bgJobs.values()]);
+$('bgClear').onclick = () => {
+  for (const j of [...state.bgJobs.values()]) removeBgJob(j, true);
+  bgEmpty();
+};
+// Ctrl+V on the ตัดพื้นหลัง page: a copied picture (screenshot, image from a web page)
+document.addEventListener('paste', async (e) => {
+  if ($('pageBg').classList.contains('hidden') || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const items = [...(e.clipboardData ? e.clipboardData.items : [])].filter((i) => i.type.startsWith('image/'));
+  if (!items.length) return;
+  e.preventDefault();
+  const paths = [];
+  for (const it of items) {
+    try {
+      const buf = new Uint8Array(await it.getAsFile().arrayBuffer());
+      paths.push(await invoke('bg_paste', buf));
+    } catch (err) {
+      showModal('วางรูปไม่สำเร็จ', 'ลองบันทึกรูปเป็นไฟล์แล้วเลือกรูปแทน', String(err), true);
+    }
+  }
+  bgAdd(paths);
+});
+
 // Space = play / pause the timeline you used last (on the แยกเสียง page, not while typing)
 document.addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || $('pageStems').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) return;
@@ -1590,6 +1773,31 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
+  const bgHandlers = [];
+  let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
+  window.__demoSrc = {};
+  window.__demoCut = {};
+  // preview: a picture with a background (and the same subject alone) drawn on a canvas
+  const demoPic = (path, i) => {
+    const draw = (withBg) => {
+      const c = document.createElement('canvas');
+      c.width = 640; c.height = 480;
+      const g = c.getContext('2d');
+      if (withBg) {
+        const sky = g.createLinearGradient(0, 0, 0, 480);
+        sky.addColorStop(0, i ? '#6fb1ff' : '#ffd29a'); sky.addColorStop(1, i ? '#d8ecff' : '#ff8f6b');
+        g.fillStyle = sky; g.fillRect(0, 0, 640, 480);
+        g.fillStyle = i ? '#7cc47f' : '#b0623f'; g.fillRect(0, 360, 640, 120);
+      }
+      g.fillStyle = i ? '#2d2f3a' : '#ff9a3c';
+      if (i) { g.beginPath(); g.ellipse(320, 300, 180, 70, 0, 0, Math.PI * 2); g.fill(); g.fillStyle = '#fff'; g.fillRect(170, 300, 300, 16); }
+      else { g.beginPath(); g.arc(320, 290, 120, 0, Math.PI * 2); g.fill(); g.beginPath(); g.moveTo(220, 210); g.lineTo(250, 110); g.lineTo(300, 180); g.moveTo(420, 210); g.lineTo(390, 110); g.lineTo(340, 180); g.fill(); g.fillStyle = '#222'; g.beginPath(); g.arc(280, 270, 12, 0, 7); g.arc(360, 270, 12, 0, 7); g.fill(); }
+      return c.toDataURL('image/png');
+    };
+    window.__demoSrc[path] = draw(true);
+    window.__demoCut[path] = draw(false);
+    return path;
+  };
   let stemPack = /stems=ready/.test(location.search);
   let stubFixed = false;
   let next = 1;
@@ -1689,6 +1897,30 @@ function devStub() {
           }, 0);
           return id;
         }
+        // preview: ตัดพื้นหลัง - drawn pictures and a drawn "cut" result
+        if (cmd === 'bg_missing') return bgPack ? 0 : 171 << 20;
+        if (cmd === 'pick_images') return ['C:\\Users\\you\\Pictures\\แมวส้ม.jpg', 'C:\\Users\\you\\Pictures\\รองเท้า.png'].map((p, i) => demoPic(p, i));
+        if (cmd === 'bg_paste') { const n = ++bgPasted, p = `C:\\Temp\\BossKung Downloader - ตัดพื้นหลัง\\รูปที่วาง ${n}.png`; window.__demoSrc[p] = URL.createObjectURL(new Blob([args])); return p; }
+        if (cmd === 'bg_export') { window.__bgExport = args; return args.items.map((it) => args.dir + '\\' + it.name + ' (ตัดพื้นหลัง).png'); }
+        if (cmd === 'bg_discard') { (window.__bgDiscarded = window.__bgDiscarded || []).push(args.file); return; }
+        if (cmd === 'bg_cancel') { stopped.add('b' + args.id); return; }
+        if (cmd === 'bg_start') {
+          const id = bgNext++;
+          const fireB = (p) => bgHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          bgChain = bgChain.then(async () => {
+            fireB({ state: 'queued' });
+            if (!bgPack) for (let p = 0; p <= 100; p += 25) { fireB({ state: 'pack', pct: p }); await new Promise((r) => setTimeout(r, 250)); }
+            bgPack = true;
+            if (stopped.has('b' + id)) return fireB({ state: 'cancelled' });
+            fireB({ state: 'working' });
+            await new Promise((r) => setTimeout(r, 700));
+            const out = args.path + '.cut.png';
+            window.__demoSrc[out] = window.__demoCut[args.path] || window.__demoSrc[args.path];
+            fireB({ state: 'done', device: 'Gpu', out, width: 1600, height: 1200 });
+          });
+          setTimeout(() => fireB({ state: 'queued' }), 0);
+          return id;
+        }
         if (cmd === 'set_presence') { window.__presence = args.status; return; } // preview: inspect what Discord would show
         if (cmd === 'get_settings') return { ...stubSettings };
         // preview: the startup check "finds" a newer version once, so the modal can be seen
@@ -1734,6 +1966,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : handlers).push(h); return () => {}; } },
   };
 }

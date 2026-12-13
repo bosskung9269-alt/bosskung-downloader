@@ -2,7 +2,7 @@
 // (htdemucs, htdemucs_6s; MIT, Meta) running in ONNX Runtime. The models and the runtime are
 // downloaded on first use (checksum-verified) into the app folder's `models`.
 pub mod dsp;
-mod engine;
+pub(crate) mod engine;
 
 use crate::downloader::{last_error, ytdlp, Tools};
 use dsp::{Stft, SAMPLE_RATE, SEGMENT};
@@ -90,7 +90,14 @@ pub fn pack_dir() -> Result<PathBuf, String> {
     Ok(exe.parent().ok_or("ไม่พบโฟลเดอร์โปรแกรม")?.join("models"))
 }
 
-fn needed(mode: Mode) -> Vec<(&'static str, u64, &'static str)> {
+pub(crate) type PackFile = (&'static str, u64, &'static str);
+
+/// The runtime files every model needs.
+pub(crate) fn runtime() -> Vec<PackFile> {
+    RUNTIME.to_vec()
+}
+
+fn needed(mode: Mode) -> Vec<PackFile> {
     let mut v = RUNTIME.to_vec();
     v.extend(MODELS.iter().filter(|m| m.0 == format!("{}.onnx", mode.model())).copied());
     v
@@ -107,15 +114,26 @@ pub fn missing_bytes(mode: Mode) -> u64 {
 }
 
 fn ensure_pack(mode: Mode, report: &dyn Fn(Progress)) -> Result<PathBuf, String> {
+    ensure_files(needed(mode), &|pct| report(Progress::stage("pack").pct(pct)))
+}
+
+/// Bytes of `files` not yet in the pack folder (0 = ready).
+pub(crate) fn missing_files(files: &[PackFile]) -> u64 {
+    let Ok(dir) = pack_dir() else { return 0 };
+    files.iter().filter(|f| !present(&dir, f)).map(|f| f.1).sum()
+}
+
+/// Downloads whichever of `files` are missing (checksum-verified); `report` gets 0–100.
+pub(crate) fn ensure_files(files: Vec<PackFile>, report: &dyn Fn(f64)) -> Result<PathBuf, String> {
     let dir = pack_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("สร้างโฟลเดอร์ models ไม่ได้: {e}"))?;
-    let todo: Vec<_> = needed(mode).into_iter().filter(|f| !present(&dir, f)).collect();
+    let todo: Vec<_> = files.into_iter().filter(|f| !present(&dir, f)).collect();
     let total: u64 = todo.iter().map(|f| f.1).sum();
     let mut before = 0u64;
     for (name, size, sha) in todo {
         let tmp = dir.join(format!("{name}.part"));
         let hash = crate::deps::download(&format!("{PACK_URL}{name}"), &tmp, &|d, _| {
-            report(Progress::stage("pack").pct((before + d) as f64 * 100.0 / total.max(1) as f64))
+            report((before + d) as f64 * 100.0 / total.max(1) as f64)
         })?;
         if hash != sha {
             let _ = std::fs::remove_file(&tmp);
@@ -732,11 +750,11 @@ pub fn export(tools: &Tools, req: &ExportRequest) -> Result<String, String> {
     Ok(folder.to_string_lossy().into_owned())
 }
 
-fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+pub(crate) fn unique_file(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     (1..).map(|i| dir.join(if i == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({i}).{ext}") })).find(|p| !p.exists()).unwrap()
 }
 
-fn safe_file_name(s: &str) -> String {
+pub(crate) fn safe_file_name(s: &str) -> String {
     let t: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let t = t.trim().trim_end_matches('.').trim().to_string();
     let t: String = t.chars().take(80).collect();

@@ -41,6 +41,12 @@ Demucs v4 - htdemucs, htdemucs_6s models (models\htdemucs.onnx, models\htdemucs_
   Converted to ONNX with the spectrogram moved outside the model, following
   https://github.com/sevagh/demucs.onnx (MIT, Copyright (c) Sevag Hanssian).
 
+ISNet general-use - background removal model for "ตัดพื้นหลัง" (models\isnet-general-use.onnx)
+  https://github.com/xuebinqin/DIS
+  License: Apache-2.0. Copyright (c) Xuebin Qin.
+  The ONNX export published by rembg (https://github.com/danielgatis/rembg, MIT), unchanged.
+  The model is downloaded on first use of "ตัดพื้นหลัง" in the same way.
+
 ONNX Runtime 1.24.4 with DirectML (models\onnxruntime.dll)
   https://github.com/microsoft/onnxruntime
   License: MIT. Copyright (c) Microsoft Corporation.
@@ -52,5 +58,5 @@ DirectML 1.15.4 (models\DirectML.dll)
   applications that run on Windows): https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License
 
 Rust libraries built into BossKung Downloader itself (each under MIT and/or Apache-2.0):
-  tauri, serde, ureq, zip, sha2, discord-rich-presence, ort, realfft, rustfft, hound, and their
+  tauri, serde, ureq, zip, sha2, discord-rich-presence, ort, realfft, rustfft, hound, image, and their
   dependencies - see each crate's page on https://crates.io for its license text.

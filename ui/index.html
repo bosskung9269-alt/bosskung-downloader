@@ -15,10 +15,6 @@
         <p class="sub">YouTube · TikTok · Facebook · Instagram · X และอีกกว่าพันเว็บ</p>
       </div>
     </div>
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-page="download" role="tab">ดาวน์โหลด</button>
-      <button class="tab" data-page="stems" role="tab">แยกเสียง</button>
-    </nav>
     <div class="menu-wrap">
       <button id="menuBtn" class="menu-btn" aria-label="เมนู" aria-haspopup="true" aria-expanded="false">
         <span></span><span></span><span></span>
@@ -49,6 +45,16 @@
     </div>
   </header>
 
+  <div class="shell">
+  <aside class="side" role="tablist" aria-orientation="vertical">
+    <button class="tab active" data-page="download" role="tab" title="ดาวน์โหลด"><span class="t-ico">📥</span><span class="t-name">ดาวน์โหลด</span></button>
+    <button class="tab" data-page="stems" role="tab" title="แยกเสียง"><span class="t-ico">🎧</span><span class="t-name">แยกเสียง</span></button>
+    <button class="tab" data-page="bg" role="tab" title="ตัดพื้นหลัง"><span class="t-ico">✂️</span><span class="t-name">ตัดพื้นหลัง</span><span class="t-new">ใหม่</span></button>
+    <div class="side-gap"></div>
+    <button id="sideHistory" class="side-item" title="ประวัติการโหลด"><span class="t-ico">🕘</span><span class="t-name">ประวัติ</span></button>
+    <button id="sideSettings" class="side-item" title="ตั้งค่า"><span class="t-ico">⚙️</span><span class="t-name">ตั้งค่า</span></button>
+  </aside>
+  <div class="content">
   <main id="pageDownload">
     <section class="card">
       <form id="urlForm" class="url-row">
@@ -245,6 +251,53 @@
       <div id="stemQueue" class="queue"><p class="empty muted">ยังไม่มีรายการ — เลือกเพลงด้านบนเพื่อเริ่ม</p></div>
     </section>
   </main>
+
+  <main id="pageBg" class="hidden">
+    <section class="card">
+      <div id="bgDrop" class="drop">
+        <div class="drop-icon">✂️</div>
+        <b>ลากรูปมาวางที่นี่ หรือกด Ctrl+V เพื่อวางรูป</b>
+        <span class="muted">PNG · JPG · WEBP · BMP — เลือกหลายรูปพร้อมกันได้</span>
+        <div class="drop-row bg-row"><button id="bgPick" class="primary">เลือกรูป…</button></div>
+      </div>
+      <div class="bg-save">
+        <span class="muted">บันทึกไว้ที่</span> <b id="bgDir"></b>
+        <button id="bgPickDir" class="link">เปลี่ยน…</button>
+      </div>
+      <p id="bgNote" class="hint muted"></p>
+    </section>
+
+    <section class="card">
+      <div class="queue-head">
+        <h3>รูปที่ตัดพื้นหลัง</h3>
+        <div class="bg-head-acts">
+          <button id="bgSaveAll" class="primary small hidden">⬇ ดาวน์โหลดทั้งหมด</button>
+          <button id="bgClear" class="ghost small">ล้างรายการ</button>
+        </div>
+      </div>
+      <div id="bgList" class="bg-grid"><p class="empty muted">ยังไม่มีรูป — เลือกรูปด้านบนเพื่อเริ่ม · ตัดเสร็จแล้วลากเส้นกลางรูปเพื่อเทียบก่อน/หลัง แล้วกด ดาวน์โหลด</p></div>
+    </section>
+  </main>
+  </div>
+  </div>
+
+  <template id="bgTpl">
+    <div class="bg-card">
+      <div class="bg-view checker">
+        <img class="bg-after" alt="">
+        <img class="bg-before" alt="">
+        <div class="bg-handle"><span>⇆</span></div>
+        <span class="bg-tag l">ก่อน</span><span class="bg-tag r">หลัง</span>
+        <div class="bg-wait"><span class="bg-status"></span><div class="bar"><div class="fill"></div></div></div>
+      </div>
+      <div class="bg-foot">
+        <div class="bg-info"><div class="bg-name"></div><div class="bg-meta muted"></div></div>
+        <button class="ghost small act-open hidden" title="เปิดไฟล์ในโฟลเดอร์">📂</button>
+        <button class="primary small act-save" disabled>⬇ PNG</button>
+        <button class="ghost small act-remove" title="ลบออกจากรายการ">✕</button>
+      </div>
+    </div>
+  </template>
 
   <template id="stemTpl">
     <div class="job stem-job">

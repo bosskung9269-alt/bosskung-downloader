@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bgremove;
 mod deps;
 mod downloader;
 mod formats;
@@ -22,6 +23,8 @@ struct AppState {
     jobs: Manager,
     presence: presence::Presence,
     stems: stems::StemQueue,
+    bg: bgremove::BgQueue,
+    pasted: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Serialize)]
@@ -258,6 +261,59 @@ async fn pick_audio_file(app: tauri::AppHandle) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+// ---------- ตัดพื้นหลัง ----------
+
+#[tauri::command]
+fn bg_start(path: String, state: State<'_, AppState>) -> u64 {
+    state.bg.start(path)
+}
+
+#[tauri::command]
+fn bg_cancel(id: u64, state: State<'_, AppState>) {
+    state.bg.cancel(id);
+}
+
+/// Bytes to download before the first picture (0 = ready).
+#[tauri::command]
+fn bg_missing() -> u64 {
+    bgremove::missing_bytes()
+}
+
+#[tauri::command]
+async fn pick_images(app: tauri::AppHandle) -> Vec<String> {
+    app.dialog()
+        .file()
+        .set_title("เลือกรูปภาพ")
+        .add_filter("รูปภาพ", &bgremove::EXTENSIONS)
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A picture pasted with Ctrl+V: the page sends its bytes as the raw request body.
+#[tauri::command]
+async fn bg_paste(request: tauri::ipc::Request<'_>, state: State<'_, AppState>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("ไม่ได้รับรูปที่วาง".into());
+    };
+    let n = state.pasted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let data = data.clone();
+    tauri::async_runtime::spawn_blocking(move || bgremove::save_pasted(&data, n)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn bg_export(items: Vec<bgremove::ExportItem>, dir: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || bgremove::export(&items, &dir)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn bg_discard(file: String) {
+    bgremove::discard(&file);
+}
+
 /// The page sends what Discord should show; the presence thread rate-limits it.
 #[tauri::command]
 fn set_presence(status: presence::Status, state: State<'_, AppState>) {
@@ -325,11 +381,19 @@ fn main() {
             let tools = Arc::new(RwLock::new(downloader::find_tools(app.path().resource_dir().ok())));
             let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
             let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems });
+            let bg = bgremove::BgQueue::new(app.handle().clone());
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             fetch_info,
+            bg_start,
+            bg_cancel,
+            bg_missing,
+            pick_images,
+            bg_paste,
+            bg_export,
+            bg_discard,
             start_download,
             cancel_download,
             tool_status,
