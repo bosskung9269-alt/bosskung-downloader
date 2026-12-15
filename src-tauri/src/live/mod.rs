@@ -18,3 +18,4 @@
 //   - No NVIDIA: ddagrab,hwdownload -> CPU overlay -> libx264 veryfast, 1080p30 runs at 30 fps.
 
 pub mod config;
+pub mod graph;
