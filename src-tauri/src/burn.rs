@@ -93,7 +93,7 @@ pub fn preview(tools: &Tools, fonts: &[(String, Vec<u8>)], src: &str, ass: &str,
 }
 
 /// Whether this computer can encode H.264 on an NVIDIA card (asked once).
-fn has_nvenc(ffmpeg: &Path) -> bool {
+pub(crate) fn has_nvenc(ffmpeg: &Path) -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
         let mut c = Command::new(ffmpeg);
