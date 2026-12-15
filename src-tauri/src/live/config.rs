@@ -170,6 +170,26 @@ pub fn masked(key: &str) -> String {
     format!("••••{tail}")
 }
 
+/// The config for the page: every key masked.
+pub fn masked_copy(c: &LiveConfig) -> LiveConfig {
+    let mut m = c.clone();
+    for d in &mut m.destinations {
+        d.key = masked(&d.key);
+    }
+    m
+}
+
+/// The page sends keys back masked when the user did not change them: take those from `stored`
+/// (same destination id). A key the user typed is kept as typed.
+pub fn with_keys(mut c: LiveConfig, stored: &LiveConfig) -> LiveConfig {
+    for d in &mut c.destinations {
+        if d.key.starts_with("••••") {
+            d.key = stored.destinations.iter().find(|s| s.id == d.id && masked(&s.key) == d.key).map(|s| s.key.clone()).unwrap_or_default();
+        }
+    }
+    c
+}
+
 fn file() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("BossKung Downloader").join("live.json")
@@ -325,6 +345,21 @@ mod tests {
         assert!(!raw.contains("abcd-efgh-1234"), "key on disk in plain text");
         assert_eq!(load_from(&path), c);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn page_sees_masked_keys_and_unchanged_keys_survive() {
+        let mut stored = LiveConfig::default();
+        stored.destinations.push(dest(Platform::Youtube, 1080, false));
+        let page = masked_copy(&stored);
+        assert_eq!(page.destinations[0].key, "••••1234");
+        assert_eq!(with_keys(page.clone(), &stored).destinations[0].key, "abcd-efgh-1234", "masked = unchanged");
+        let mut typed = page;
+        typed.destinations[0].key = "new-key-9999".into();
+        assert_eq!(with_keys(typed.clone(), &stored).destinations[0].key, "new-key-9999");
+        typed.destinations[0].id = "other".into();
+        typed.destinations[0].key = "••••1234".into();
+        assert_eq!(with_keys(typed, &stored).destinations[0].key, "", "a masked key for an unknown id is not a key");
     }
 
     #[test]

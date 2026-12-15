@@ -156,16 +156,6 @@ pub fn pusher(port: u16, url: &str, key: &str) -> Vec<String> {
     a
 }
 
-/// The command line for logs and error messages, with the stream key hidden.
-pub fn redact(args: &[String], key: &str) -> String {
-    let line = args.join(" ");
-    if key.is_empty() {
-        line
-    } else {
-        line.replace(key, "••••")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,8 +270,6 @@ mod tests {
         let j = a.join(" ");
         assert!(j.contains("overrun_nonfatal=1") && j.contains("-c copy"), "{j}");
         assert!(a.contains(&"rtmp://a.rtmp.youtube.com/live2/KEY".to_string()), "{j}");
-        let r = redact(&a, "KEY");
-        assert!(!r.contains("KEY") && r.contains("••••"), "{r}");
     }
 }
 

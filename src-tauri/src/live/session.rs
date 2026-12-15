@@ -181,6 +181,7 @@ pub struct Kids(Mutex<Vec<Child>>);
 
 impl Kids {
     /// Starts `c` (no console window) and keeps it; returns its process id.
+    #[cfg(test)]
     pub fn spawn(&self, c: &mut Command) -> std::io::Result<u32> {
         let child = self.start(c)?;
         let id = child.id();
