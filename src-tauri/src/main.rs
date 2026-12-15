@@ -432,6 +432,22 @@ fn live_start(config: live::config::LiveConfig, state: State<'_, AppState>) -> R
     state.live.start(c)
 }
 
+/// A picture or a video for a ไลฟ์ layer.
+#[tauri::command]
+async fn live_pick_file(kind: String, app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (label, ext): (&str, &[&str]) = if kind == "video" {
+        ("วิดีโอ", &["mp4", "mov", "mkv", "webm", "avi", "gif"])
+    } else {
+        ("รูปภาพ", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().add_filter(label, ext).pick_file(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten()).await.ok().flatten()
+}
+
 /// "ใช้กับไลฟ์" / scene switch while previewing or live: the encoder restarts with these scenes.
 #[tauri::command]
 fn live_apply(config: live::config::LiveConfig, state: State<'_, AppState>) -> Result<(), String> {
@@ -669,6 +685,7 @@ fn main() {
             live_start,
             live_stop,
             live_apply,
+            live_pick_file,
             live_gains,
             live_toggle,
             live_status,
