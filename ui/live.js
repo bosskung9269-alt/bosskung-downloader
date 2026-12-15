@@ -70,7 +70,91 @@ function newDest(platform, canvas, defaults, existing) {
   };
 }
 
-const api = { PLATFORMS, HEIGHTS, camRect, mbps, clock, stateText, totalKbps, statsText, newDest };
+// ---- scenes and layers (same shape as the app's settings: layers bottom to top) ----
+const KINDS = {
+  screen: { name: 'จอ', icon: '🖥', box: [0, 0, 1, 1] },
+  window: { name: 'หน้าต่าง', icon: '🪟', box: [0.25, 0.25, 0.5, 0.5] },
+  camera: { name: 'กล้อง', icon: '📷', box: [0.72, 0.68, 0.25, 0.25] },
+  image: { name: 'รูป', icon: '🖼', box: [0.02, 0.03, 0.2, 0.2] },
+  text: { name: 'ข้อความ', icon: '🔤', box: [0.1, 0.8, 0.8, 0.12] },
+  video: { name: 'วิดีโอ', icon: '🎞', box: [0.3, 0.3, 0.4, 0.4] },
+  color: { name: 'กล่องสี', icon: '▭', box: [0, 0.88, 1, 0.12] },
+};
+
+const fileName = (p) => String(p || '').split(/[\\/]/).pop();
+
+function uniqueId(prefix, taken) {
+  let n = taken.length + 1, id;
+  do { id = `${prefix}-${n++}`; } while (taken.includes(id));
+  return id;
+}
+
+function allLayerIds(scene) { return scene.layers.map((l) => l.id); }
+
+// A new layer of `kind` on top of `scene`; `opts` = the kind's own fields (device, path, title, monitor…).
+function addLayer(scene, kind, opts) {
+  const k = KINDS[kind] || KINDS.color;
+  const [x, y, w, h] = k.box;
+  const base = { id: uniqueId('layer', allLayerIds(scene)), name: k.name, kind, visible: true, locked: false, x, y, w, h, crop: { l: 0, t: 0, r: 0, b: 0 }, opacity: 1 };
+  const own = {
+    screen: { monitor: 0 },
+    window: { title: '' },
+    camera: { device: '' },
+    image: { path: '' },
+    video: { path: '' },
+    text: { text: 'ข้อความ', font: 'Kanit', size: 7, color: '#ffffff', outline: '#000000', border: 9 },
+    color: { color: '#000000' },
+  }[kind] || {};
+  const l = Object.assign(base, own, opts || {});
+  if ((kind === 'image' || kind === 'video') && l.path) l.name = fileName(l.path);
+  if (kind === 'window' && l.title) l.name = l.title.length > 28 ? l.title.slice(0, 27) + '…' : l.title;
+  if (kind === 'screen') l.name = `จอ ${l.monitor + 1}`;
+  scene.layers.push(l);
+  return l;
+}
+
+// dir +1 = one step toward the top of the picture, -1 = toward the bottom
+function moveLayer(scene, id, dir) {
+  const i = scene.layers.findIndex((l) => l.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= scene.layers.length) return;
+  const [l] = scene.layers.splice(i, 1);
+  scene.layers.splice(j, 0, l);
+}
+
+// drag in the list shown top first: put `id` at position `to` (0 = top of the list = top of the picture)
+function reorder(scene, id, to) {
+  const i = scene.layers.findIndex((l) => l.id === id);
+  if (i < 0) return;
+  const [l] = scene.layers.splice(i, 1);
+  const at = Math.max(0, Math.min(scene.layers.length, scene.layers.length - to));
+  scene.layers.splice(at, 0, l);
+}
+
+const r4 = (v) => Math.round(v * 10000) / 10000;
+
+function layerToBox(l, box) {
+  return { left: Math.round(l.x * box.width), top: Math.round(l.y * box.height), width: Math.round(l.w * box.width), height: Math.round(l.h * box.height) };
+}
+
+// a box dragged over the preview (pixels) -> shares of the picture, inside it, at least 2%
+function boxToLayer(px, box) {
+  const w = r4(clamp(px.width / box.width, 0.02, 1)), h = r4(clamp(px.height / box.height, 0.02, 1));
+  return { x: r4(clamp(px.left / box.width, 0, 1 - w)), y: r4(clamp(px.top / box.height, 0, 1 - h)), w, h };
+}
+
+const onAir = (c) => JSON.stringify({ a: c.activeScene, s: c.scenes });
+const onAirDiffers = (a, b) => onAir(a) !== onAir(b);
+
+// a new scene (a copy of `from` when given) added to the config
+function newScene(cfg, name, from) {
+  const id = uniqueId('scene', cfg.scenes.map((s) => s.id));
+  const layers = from ? JSON.parse(JSON.stringify(from.layers)) : [];
+  const s = { id, name, layers };
+  cfg.scenes.push(s);
+  return s;
+}
+
+const api = { PLATFORMS, HEIGHTS, KINDS, camRect, mbps, clock, stateText, totalKbps, statsText, newDest, addLayer, moveLayer, reorder, layerToBox, boxToLayer, onAirDiffers, newScene, fileName };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Live = api;
 })(typeof window !== 'undefined' ? window : globalThis);
