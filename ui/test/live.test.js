@@ -97,6 +97,9 @@ test('onAirDiffers tells when edits are not on air yet', () => {
   assert.strictEqual(L.onAirDiffers(a, b), true);
   const c = JSON.parse(JSON.stringify(a)); c.activeScene = 's2';
   assert.strictEqual(L.onAirDiffers(a, c), true);
+  // only the scene on air counts: another scene added or edited does not change the picture
+  const d = JSON.parse(JSON.stringify(a)); d.scenes.push(sceneOf({ id: 'z' })); d.scenes[1].id = 's9';
+  assert.strictEqual(L.onAirDiffers(a, d), false);
 });
 
 test('newScene copies the scene it starts from, with new ids', () => {

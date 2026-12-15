@@ -3078,22 +3078,25 @@ function liveScenesRender() {
     const b = document.createElement('button');
     b.className = 'ghost small' + (s.id === c.activeScene ? ' sel' : '') + (s.id === onAirId ? ' onair' : '');
     b.textContent = s.name;
-    b.title = s.id === onAirId ? 'ฉากที่กำลังออกอากาศ' : live.running ? 'สลับไปฉากนี้ (ขึ้นไลฟ์ทันที)' : 'เปิดฉากนี้';
+    b.title = s.id === onAirId ? 'ฉากที่กำลังออกอากาศ' : live.running ? 'สลับไปฉากนี้ — ขึ้นไลฟ์ทันที ทุกช่องจะต่อใหม่ประมาณ 4 วินาที' : 'เปิดฉากนี้';
     b.onclick = () => liveSwitchScene(s.id);
     box.append(b);
   });
   $('liveSceneDel').disabled = c.scenes.length < 2;
   const differs = live.running && live.onAir && Live.onAirDiffers(live.onAir, c);
   $('liveApply').classList.toggle('hidden', !differs);
-  $('liveEditNote').textContent = live.running ? (differs ? 'มีการแก้ที่ยังไม่ขึ้นไลฟ์ — กด ⤴ ใช้กับไลฟ์' : 'ภาพตัวอย่างคือภาพที่กำลังออกอากาศ')
+  $('liveEditNote').textContent = live.running
+    ? (differs ? 'มีการแก้ที่ยังไม่ขึ้นไลฟ์ — กด ⤴ ใช้กับไลฟ์ (ทุกช่องจะต่อใหม่ประมาณ 4 วินาที)' : 'ภาพตัวอย่างคือภาพที่กำลังออกอากาศ · สลับฉากระหว่างไลฟ์ ทุกช่องจะต่อใหม่ประมาณ 4 วินาที')
     : 'ลากกรอบบนภาพเพื่อย้าย · ลากมุมขวาล่างเพื่อย่อ/ขยาย';
 }
 
 async function liveSwitchScene(id) {
-  if (id === live.cfg.activeScene && !live.running) return;
+  if (id === live.cfg.activeScene) return;
   live.cfg.activeScene = id;
   live.sel = null;
-  if (live.running) await liveApply();
+  // during a live a different scene goes on air at once; back to the scene already on air (nothing
+  // changed) does not reconnect anyone
+  if (live.running) { if (Live.onAirDiffers(live.onAir, live.cfg)) await liveApply(); }
   else liveChanged();
   liveRender();
 }
@@ -3108,7 +3111,9 @@ async function liveApply() {
   liveScenesRender();
 }
 
-function liveLayersRender() {
+// keepProps: an edit made in the properties panel — rebuilding it would take the focus / the dragged
+// slider away after one key or one step
+function liveLayersRender(keepProps) {
   const list = $('liveLayerList'), s = liveScene();
   list.textContent = '';
   if (live.sel && !s.layers.some((l) => l.id === live.sel)) live.sel = null;
@@ -3146,8 +3151,16 @@ function liveLayersRender() {
     };
     list.append(row);
   });
-  livePropsRender();
+  if (!keepProps) livePropsRender();
   liveSelBox();
+}
+
+// a value typed / slid in the properties panel
+function liveLayerEdited() {
+  liveLayersRender(true);
+  liveScenesRender();
+  liveSave();
+  if (live.preview && !live.running) { clearTimeout(live.prevTimer); live.prevTimer = setTimeout(() => livePreviewToggle(true), 600); }
 }
 
 // something in the scene changed: save; show it in the preview when not live
@@ -3178,14 +3191,14 @@ function livePropsRender() {
     if (type !== 'textarea') i.type = type;
     Object.assign(i, attrs || {});
     i.value = value;
-    i.oninput = () => { on(i.value); liveLayerChanged(); };
+    i.oninput = () => { on(i.value); liveLayerEdited(); };
     return i;
   };
   const select = (items, value, on) => {
     const s = document.createElement('select');
     items.forEach(([v, label]) => s.append(new Option(label, v)));
     s.value = String(value);
-    s.onchange = () => { on(s.value); liveLayerChanged(); };
+    s.onchange = () => { on(s.value); liveLayerEdited(); };
     return s;
   };
   field('ชื่อ', input('text', l.name, (v) => (l.name = v)));

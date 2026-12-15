@@ -142,7 +142,8 @@ function boxToLayer(px, box) {
   return { x: r4(clamp(px.left / box.width, 0, 1 - w)), y: r4(clamp(px.top / box.height, 0, 1 - h)), w, h };
 }
 
-const onAir = (c) => JSON.stringify({ a: c.activeScene, s: c.scenes });
+// what is on air: the active scene and its layers (other scenes do not change the picture)
+const onAir = (c) => JSON.stringify({ a: c.activeScene, s: (c.scenes.find((s) => s.id === c.activeScene) || c.scenes[0] || {}).layers });
 const onAirDiffers = (a, b) => onAir(a) !== onAir(b);
 
 // a new scene (a copy of `from` when given) added to the config
