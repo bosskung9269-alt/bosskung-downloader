@@ -711,3 +711,48 @@ button.link:hover { text-decoration: underline; background: none; }
 @media (max-width: 860px) { .sub-main { grid-template-columns: 1fr; } }
 .sub-ready { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--card2); }
 .sub-ready b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* ---- ไลฟ์ ---- */
+.live-top { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr); gap: 16px; }
+.live-left, .live-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.live-right h3, .live-dest-head h3 { margin: 0; font-size: 14px; }
+.live-screen { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; user-select: none; }
+.live-screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.live-idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; padding: 20px; }
+.live-cam { position: absolute; border: 2px dashed #ffd84d; background: #ffd84d22; border-radius: 6px; cursor: move; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #ffd84d; }
+.live-cam-size { position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; background: #ffd84d; border-radius: 3px; cursor: nwse-resize; }
+.live-onair { position: absolute; top: 10px; left: 10px; background: #e5383b; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 10px; border-radius: 99px; animation: pulse 1.6s ease-in-out infinite; }
+.live-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-row .up-k, .live-meter-row .up-k { font-size: 12.5px; color: var(--muted); }
+.live-row select, .live-dest select, .live-dest input:not([type=checkbox]) { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; outline: none; min-width: 0; }
+.live-row select { max-width: 320px; }
+.live-meter-row { display: grid; grid-template-columns: auto 1fr 110px; align-items: center; gap: 8px; }
+.live-meter { height: 10px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--line); }
+.live-meter div { height: 100%; width: 0; background: linear-gradient(90deg, #3ecf8e 0 70%, #ffd84d 70% 88%, #e5383b 88%); transition: width .08s; }
+.live-mute.off { opacity: .45; text-decoration: line-through; }
+.live-small { font-size: 12.5px; }
+.live-dests { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.live-dests:empty::before { content: 'ยังไม่มีปลายทาง — กดปุ่มเพิ่มด้านบน'; color: var(--muted); font-size: 13px; }
+.live-dest { display: grid; grid-template-columns: auto auto 1fr auto; gap: 10px; align-items: start; background: var(--card2); border-radius: 10px; padding: 10px 12px; }
+.live-dest.off { opacity: .55; }
+.live-dest .d-icon { width: 26px; height: 26px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-weight: 700; background: var(--bg); margin-top: 3px; }
+.live-dest .d-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.live-dest .d-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.live-dest .d-name { width: 130px; font-weight: 600; }
+.live-dest .d-url { flex: 1; min-width: 180px; }
+.live-dest .d-key { flex: 1; min-width: 160px; font-family: ui-monospace, monospace; }
+.live-dest .d-kbps { width: 64px; }
+.live-dest .d-kbps-l { font-size: 12.5px; color: var(--muted); }
+.live-dest .d-state { font-size: 12.5px; font-weight: 600; }
+.live-dest .d-state.live { color: #3ecf8e; }
+.live-dest .d-state.bad { color: #ff6b6b; }
+.live-dest .d-state.wait { color: #ffd84d; }
+.live-dest .d-hint { font-size: 12px; }
+.live-on input { width: 18px; height: 18px; margin-top: 6px; cursor: pointer; }
+.live-warn { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: #ffd84d14; border: 1px solid #ffd84d55; color: #ffd84d; font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
+.live-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.live-go { font-size: 15px; padding: 10px 22px; }
+.live-go.stop { background: #e5383b; }
+.live-note { margin: 0 4px; font-size: 13px; color: #ffd84d; }
+.live-note.bad { color: #ff6b6b; }
+@media (max-width: 900px) { .live-top { grid-template-columns: 1fr; } }

@@ -1163,6 +1163,10 @@ function showPage(page) {
   $('pageUp').classList.toggle('hidden', page !== 'up');
   $('pageIp').classList.toggle('hidden', page !== 'ip');
   $('pageSub').classList.toggle('hidden', page !== 'sub');
+  $('pageLive').classList.toggle('hidden', page !== 'live');
+  if (page === 'live' && typeof liveRefresh === 'function') liveRefresh();
+  // the preview only runs while the tab is open (a live keeps going)
+  if (page !== 'live' && typeof live !== 'undefined' && live.preview && !live.running) livePreviewToggle(false);
   if (page === 'sub' && typeof subRefresh === 'function') subRefresh();
   if (page !== 'sub' && typeof sub !== 'undefined') $('subVideo').pause();
   if (page === 'ip' && typeof ipRefresh === 'function') ipRefresh();
@@ -3013,6 +3017,318 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === ' ') { e.preventDefault(); const v = $('subVideo'); if (v.paused) v.play().catch(() => {}); else v.pause(); }
 });
 
+// ---------- ไลฟ์: screen/window + camera + sound -> several RTMP destinations ----------
+const live = {
+  cfg: null, dev: null, running: false, preview: false, startedIds: new Set(),
+  gains: { mic: 1, desk: 1, micOn: true, deskOn: true }, saveTimer: 0, loaded: false,
+};
+
+async function liveRefresh() {
+  if (!live.loaded) {
+    live.loaded = true;
+    const [cfg, warn] = await invoke('live_get_config');
+    live.cfg = cfg;
+    live.gains.mic = cfg.micVolume; live.gains.desk = cfg.desktopVolume;
+    liveWarn(warn);
+    await liveScan();
+  }
+  liveRender();
+}
+
+async function liveScan() {
+  live.dev = await invoke('live_devices');
+  const d = live.dev, c = live.cfg;
+  const fill = (sel, items, value, first) => {
+    sel.textContent = '';
+    if (first) sel.append(new Option(first[1], first[0]));
+    items.forEach(([v, label]) => sel.append(new Option(label, v)));
+    sel.value = value != null ? String(value) : (first ? first[0] : '');
+    if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+  };
+  fill($('liveMonitor'), d.monitors.map(([i, l]) => [String(i), l]), c.source.kind === 'screen' ? c.source.monitor : 0);
+  fill($('liveWindow'), d.windows.map((w) => [w, w.length > 60 ? w.slice(0, 58) + '…' : w]), c.source.kind === 'window' ? c.source.title : null);
+  fill($('liveCamera'), d.cameras.map((x) => [x, x]), c.camera.device, ['', 'ไม่ใช้กล้อง']);
+  fill($('liveMic'), d.mics.map((x) => [x, x]), c.mic, ['', 'ไมค์หลักของ Windows']);
+  if (!d.nvenc && c.canvas.encoder === 'nvenc') { c.canvas.encoder = 'x264'; if (c.canvas.height > 1080) c.canvas.height = 1080; }
+}
+
+function liveRender() {
+  const c = live.cfg; if (!c) return;
+  const seg = (id, v) => $(id).querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === String(v)));
+  seg('liveSrcKind', c.source.kind);
+  $('liveMonitor').classList.toggle('hidden', c.source.kind !== 'screen');
+  $('liveWindow').classList.toggle('hidden', c.source.kind !== 'window');
+  $('liveSrcNote').classList.toggle('hidden', c.source.kind !== 'window');
+  seg('liveHeight', c.canvas.height); seg('liveFps', c.canvas.fps); seg('liveEnc', c.canvas.encoder);
+  const nv = live.dev ? live.dev.nvenc : true;
+  $('liveEnc').querySelector('[data-v=nvenc]').disabled = !nv;
+  $('liveHeight').querySelectorAll('button').forEach((b) => { b.disabled = c.canvas.encoder === 'x264' && +b.dataset.v > 1080; });
+  $('liveEncNote').textContent = !nv ? 'ไม่พบการ์ดจอ NVIDIA — ใช้ CPU ได้สูงสุด 1080p'
+    : c.canvas.height > 1080 ? 'ความละเอียดสูงกว่าจอจริงจะไม่คมขึ้น — 4K คมจริงเมื่อจอหรือเกมเป็น 4K' : '';
+  $('liveMicVol').value = Math.round(live.gains.mic * 100); $('liveDeskVol').value = Math.round(live.gains.desk * 100);
+  $('liveMicMute').classList.toggle('off', !live.gains.micOn); $('liveDeskMute').classList.toggle('off', !live.gains.deskOn);
+  liveCamBox();
+  liveDests();
+  liveLock();
+}
+
+// the camera box over the preview, from config shares
+function liveCamBox() {
+  const c = live.cfg, box = $('liveCam');
+  box.classList.toggle('hidden', !c.camera.device);
+  Object.assign(box.style, { left: c.camera.x * 100 + '%', top: c.camera.y * 100 + '%', width: c.camera.w * 100 + '%', height: c.camera.w * 100 + '%' });
+}
+
+function liveDests() {
+  const list = $('liveDests'), c = live.cfg;
+  list.textContent = '';
+  c.destinations.forEach((d) => {
+    const el = $('liveDestTpl').content.firstElementChild.cloneNode(true);
+    el.dataset.id = d.id;
+    el.classList.toggle('off', !d.enabled);
+    const p = Live.PLATFORMS[d.platform] || Live.PLATFORMS.custom;
+    el.querySelector('.d-icon').textContent = p.icon;
+    el.querySelector('.d-hint').textContent = p.hint;
+    const on = el.querySelector('.d-on'), name = el.querySelector('.d-name'), url = el.querySelector('.d-url'), key = el.querySelector('.d-key');
+    on.checked = d.enabled; name.value = d.name; url.value = d.url; key.value = d.key;
+    const hs = el.querySelector('.d-height');
+    (d.vertical ? [[1280, '720×1280'], [1920, '1080×1920']] : Live.HEIGHTS.map((h) => [h, h === 2160 ? '4K (2160p)' : h + 'p'])).forEach(([v, l]) => hs.append(new Option(l, v)));
+    hs.value = String(d.height);
+    el.querySelector('.d-fps').value = String(d.fps);
+    el.querySelector('.d-kbps').value = d.kbps / 1000;
+    el.querySelectorAll('.d-shape button').forEach((b) => b.classList.toggle('sel', (b.dataset.v === 'v') === d.vertical));
+    const change = (fn) => { fn(); liveSave(); };
+    on.onchange = () => {
+      if (live.running) {
+        invoke('live_toggle', { id: d.id, on: on.checked });
+        d.enabled = on.checked;
+        el.classList.toggle('off', !d.enabled);
+        const s = el.querySelector('.d-state');
+        s.textContent = Live.stateText({ kind: on.checked ? 'connecting' : 'off' });
+        s.className = 'd-state ' + (on.checked ? 'wait' : 'muted');
+        return;
+      }
+      change(() => { d.enabled = on.checked; el.classList.toggle('off', !d.enabled); });
+    };
+    name.oninput = () => change(() => (d.name = name.value));
+    url.oninput = () => change(() => (d.url = url.value.trim()));
+    key.oninput = () => change(() => (d.key = key.value.trim()));
+    el.querySelector('.d-reveal').onclick = () => { key.type = key.type === 'password' ? 'text' : 'password'; };
+    el.querySelectorAll('.d-shape button').forEach((b) => (b.onclick = async () => {
+      d.vertical = b.dataset.v === 'v';
+      d.height = d.vertical ? 1920 : Math.min(c.canvas.height, p.maxHeight === 1920 ? 1080 : p.maxHeight);
+      await liveKbps(d); liveSave(); liveDests();
+    }));
+    hs.onchange = async () => { d.height = +hs.value; await liveKbps(d); liveSave(); liveDests(); };
+    el.querySelector('.d-fps').onchange = async (e) => { d.fps = +e.target.value; await liveKbps(d); liveSave(); liveDests(); };
+    el.querySelector('.d-kbps').onchange = (e) => change(() => (d.kbps = Math.round(Math.max(0.5, +e.target.value || 0.5) * 1000)));
+    el.querySelector('.d-del').onclick = () => change(() => { c.destinations = c.destinations.filter((x) => x !== d); liveDests(); });
+    list.append(el);
+  });
+  liveStates(live.lastState);
+  liveLock();
+}
+
+async function liveKbps(d) {
+  const [, kbps] = await invoke('live_defaults', { platform: d.platform, height: d.height, fps: d.fps, vertical: d.vertical });
+  d.kbps = kbps;
+}
+
+// while live: only the switches of channels that started, the sound and stop stay usable
+function liveLock() {
+  const busy = live.running;
+  document.querySelectorAll('#pageLive .live-right select, #pageLive .live-right .up-seg button, #liveSrcKind button, #liveMonitor, #liveWindow, #liveCamera, #liveRescan, #pageLive [data-add]')
+    .forEach((x) => { if (busy) x.disabled = true; });
+  if (!busy) liveRenderDisabled();
+  $('liveDests').querySelectorAll('.live-dest').forEach((el) => {
+    el.querySelectorAll('input:not(.d-on), select, .d-shape button, .d-del').forEach((x) => (x.disabled = busy));
+    el.querySelector('.d-on').disabled = busy && !live.startedIds.has(el.dataset.id);
+    el.querySelector('.d-on').title = busy && !live.startedIds.has(el.dataset.id) ? 'ช่องที่ไม่ได้เปิดตอนเริ่ม ต้องหยุดไลฟ์แล้วเริ่มใหม่' : 'เปิด/ปิดช่องนี้';
+  });
+  $('liveGo').textContent = busy ? '⏹ หยุดไลฟ์' : '🔴 เริ่มไลฟ์';
+  $('liveGo').classList.toggle('stop', busy);
+  $('livePreviewBtn').textContent = live.preview ? '⏸ หยุดดู' : '👁 ดูภาพตัวอย่าง';
+  $('livePreviewBtn').disabled = busy;
+  $('liveOnAir').classList.toggle('hidden', !busy);
+}
+
+function liveRenderDisabled() {
+  document.querySelectorAll('#pageLive .live-right select, #liveSrcKind button, #liveMonitor, #liveWindow, #liveCamera, #liveRescan, #pageLive [data-add], #liveFps button')
+    .forEach((x) => (x.disabled = false));
+  const c = live.cfg, nv = live.dev ? live.dev.nvenc : true;
+  $('liveEnc').querySelector('[data-v=nvenc]').disabled = !nv;
+  $('liveEnc').querySelector('[data-v=x264]').disabled = false;
+  $('liveHeight').querySelectorAll('button').forEach((b) => { b.disabled = c.canvas.encoder === 'x264' && +b.dataset.v > 1080; });
+}
+
+function liveSave() {
+  clearTimeout(live.saveTimer);
+  live.saveTimer = setTimeout(async () => {
+    try { liveWarn(await invoke('live_save_config', { config: live.cfg })); } catch (e) { liveWarn([String(e)]); }
+  }, 400);
+}
+
+function liveWarn(list) {
+  const box = $('liveWarn');
+  box.textContent = '';
+  (list || []).forEach((w) => { const s = document.createElement('span'); s.textContent = '⚠ ' + w; box.append(s); });
+  box.classList.toggle('hidden', !(list || []).length);
+  $('liveStats').textContent = live.cfg ? `รวม ${Live.mbps(Live.totalKbps(live.cfg.destinations))} Mbps` : '';
+}
+
+function liveNote(text, bad) {
+  $('liveNote').textContent = text || '';
+  $('liveNote').classList.toggle('hidden', !text);
+  $('liveNote').classList.toggle('bad', !!bad);
+}
+
+function liveStates(s) {
+  if (!s) return;
+  (s.dests || []).forEach((d) => {
+    const el = $('liveDests').querySelector(`.live-dest[data-id="${CSS.escape(d.id)}"] .d-state`);
+    if (!el) return;
+    el.textContent = Live.stateText(d.state);
+    el.className = 'd-state ' + (d.state.slow ? 'wait' : { live: 'live', failed: 'bad', retrying: 'wait', connecting: 'wait' }[d.state.kind] || 'muted');
+  });
+  if (!s.running && !s.preview) $('liveDests').querySelectorAll('.d-state').forEach((el) => { el.textContent = ''; el.className = 'd-state muted'; });
+}
+
+listen('live-state', (e) => {
+  const s = e.payload;
+  live.lastState = s;
+  const wasRunning = live.running;
+  live.running = s.running; live.preview = s.preview;
+  if (s.running || s.preview) {
+    $('liveStats').textContent = Live.statsText(s, Live.totalKbps(live.cfg.destinations));
+  } else {
+    liveWarn(null);
+    $('livePrev').classList.add('hidden'); $('liveIdle').classList.remove('hidden');
+  }
+  if (s.error) liveNote(s.error, true);
+  else if (s.note) liveNote(s.note);
+  if (wasRunning !== live.running || !live.running) liveLock();
+  liveStates(s);
+  state.liveOn = s.running;
+  pushPresence();
+});
+
+listen('live-preview', (e) => {
+  const img = $('livePrev');
+  img.src = 'data:image/jpeg;base64,' + e.payload;
+  img.classList.remove('hidden');
+  $('liveIdle').classList.add('hidden');
+});
+
+listen('live-levels', (e) => {
+  const w = (p) => Math.max(0, Math.min(100, (20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60 * 100)) + '%';
+  $('liveMicLvl').style.width = w(e.payload.mic);
+  $('liveDeskLvl').style.width = w(e.payload.desk);
+});
+
+function liveGains() {
+  live.cfg.micVolume = live.gains.mic; live.cfg.desktopVolume = live.gains.desk;
+  invoke('live_gains', { gains: live.gains });
+  liveSave();
+}
+
+async function livePreviewToggle(force) {
+  const on = force != null ? force : !live.preview;
+  liveNote('');
+  if (on) { try { await invoke('live_preview', { config: live.cfg }); live.preview = true; } catch (e) { liveNote(String(e), true); } }
+  else { await invoke('live_stop'); live.preview = false; }
+  liveLock();
+}
+
+// layout changes restart the preview so it shows them
+function liveChanged() {
+  liveSave(); liveRender();
+  if (live.preview) setTimeout(() => livePreviewToggle(true), 450);
+}
+
+async function liveGo() {
+  if (live.running) {
+    if (!(await askModal({ title: 'หยุดไลฟ์ทุกช่อง?', icon: '⏹', ok: 'หยุดไลฟ์', text: 'ทุกช่องที่กำลังไลฟ์จะจบทันที' }))) return;
+    await invoke('live_stop');
+    live.running = false; liveLock(); liveNote('');
+    return;
+  }
+  const on = live.cfg.destinations.filter((d) => d.enabled);
+  if (!on.length) { liveNote('ยังไม่ได้เปิดช่องไหนเลย — เพิ่มปลายทางแล้วติ๊กเปิด', true); return; }
+  const missing = on.filter((d) => !d.url || !d.key);
+  if (missing.length) { liveNote(`${missing.map((d) => d.name).join(', ')}: ยังไม่ได้ใส่ server URL หรือ stream key`, true); return; }
+  clearTimeout(live.saveTimer);
+  liveNote('');
+  try {
+    await invoke('live_start', { config: live.cfg });
+    live.running = true;
+    live.startedIds = new Set(on.map((d) => d.id));
+    liveLock();
+  } catch (e) { liveNote(String(e), true); }
+}
+
+// camera box: drag to move, corner to resize; saved as shares of the picture
+(() => {
+  const box = $('liveCam');
+  box.addEventListener('pointerdown', (e) => {
+    if (live.running) return;
+    e.preventDefault();
+    const scr = $('liveScreen').getBoundingClientRect(), b = box.getBoundingClientRect();
+    const resize = e.target.classList.contains('live-cam-size');
+    const sx = e.clientX, sy = e.clientY;
+    const move = (ev) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      const px = resize ? { left: b.left - scr.left, top: b.top - scr.top, width: b.width + dx } : { left: b.left - scr.left + dx, top: b.top - scr.top + dy, width: b.width };
+      Object.assign(live.cfg.camera, Live.camRect(px, { width: scr.width, height: scr.height }));
+      liveCamBox();
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); liveChanged(); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+})();
+
+$('liveSrcKind').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  live.cfg.source = b.dataset.v === 'window' ? { kind: 'window', title: $('liveWindow').value || '' } : { kind: 'screen', monitor: +$('liveMonitor').value || 0 };
+  liveChanged();
+};
+$('liveMonitor').onchange = () => { live.cfg.source = { kind: 'screen', monitor: +$('liveMonitor').value }; liveChanged(); };
+$('liveWindow').onchange = () => { live.cfg.source = { kind: 'window', title: $('liveWindow').value }; liveChanged(); };
+$('liveCamera').onchange = () => { live.cfg.camera.device = $('liveCamera').value || null; liveChanged(); };
+$('liveMic').onchange = () => { live.cfg.mic = $('liveMic').value || null; liveSave(); if (live.preview) livePreviewToggle(true); };
+$('liveRescan').onclick = async () => { await liveScan(); liveRender(); };
+$('liveHeight').onclick = (e) => { const b = e.target.closest('button'); if (b && !b.disabled) { live.cfg.canvas.height = +b.dataset.v; liveChanged(); } };
+$('liveFps').onclick = (e) => { const b = e.target.closest('button'); if (b) { live.cfg.canvas.fps = +b.dataset.v; liveChanged(); } };
+$('liveEnc').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  live.cfg.canvas.encoder = b.dataset.v;
+  if (b.dataset.v === 'x264' && live.cfg.canvas.height > 1080) live.cfg.canvas.height = 1080;
+  liveChanged();
+};
+$('liveMicVol').oninput = (e) => { live.gains.mic = +e.target.value / 100; liveGains(); };
+$('liveDeskVol').oninput = (e) => { live.gains.desk = +e.target.value / 100; liveGains(); };
+$('liveMicMute').onclick = () => { live.gains.micOn = !live.gains.micOn; liveGains(); liveRender(); };
+$('liveDeskMute').onclick = () => { live.gains.deskOn = !live.gains.deskOn; liveGains(); liveRender(); };
+document.querySelectorAll('#pageLive [data-add]').forEach((b) => (b.onclick = async () => {
+  const platform = b.dataset.add, c = live.cfg;
+  const p = Live.PLATFORMS[platform];
+  const height = p.vertical ? 1920 : Math.min(c.canvas.height, p.maxHeight);
+  const [url, kbps] = await invoke('live_defaults', { platform, height, fps: c.canvas.fps, vertical: p.vertical });
+  c.destinations.push(Live.newDest(platform, c.canvas, { url, kbps }, c.destinations));
+  liveSave(); liveDests();
+  const last = $('liveDests').lastElementChild;
+  if (last) (url ? last.querySelector('.d-key') : last.querySelector('.d-url')).focus();
+}));
+$('livePreviewBtn').onclick = () => livePreviewToggle();
+$('liveGo').onclick = liveGo;
+$('liveNet').onclick = async () => {
+  $('liveNet').disabled = true;
+  $('liveNetText').textContent = 'กำลังวัดความเร็วอัปโหลด…';
+  try { const [, text] = await invoke('live_net_test', { totalKbps: Live.totalKbps(live.cfg.destinations) }); $('liveNetText').textContent = text; }
+  catch (e) { $('liveNetText').textContent = String(e); }
+  $('liveNet').disabled = false;
+};
+
 // ---------- browser preview without Tauri ----------
 function devStub() {
   const handlers = [];
@@ -3033,7 +3349,8 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [], burnHandlers = [];
+  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [], burnHandlers = [], liveHandlers = { 'live-state': [], 'live-preview': [], 'live-levels': [] };
+  let liveCfg = null, liveTimer = 0, liveT0 = 0, liveOn = new Set();
   let subNext = 1, subPack = /sub=ready/.test(location.search);
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
   let ipNext = 0, ipPack = /ip=ready/.test(location.search);
@@ -3192,6 +3509,60 @@ function devStub() {
         if (cmd === 'up_cancel') { stopped.add('u' + args.id); return; }
         if (cmd === 'up_discard') return;
         if (cmd === 'up_export') return args.items.map((it) => `${args.dir}\\${it.name} (ขยาย ${it.scale}x).png`);
+        if (cmd.startsWith('live_')) {
+          const fireL = (n, p) => liveHandlers[n].forEach((h) => h({ payload: p }));
+          const stopL = () => { clearInterval(liveTimer); liveTimer = 0; fireL('live-state', { running: false, preview: false, encoderFps: 0, dropped: 0, dests: [], note: null, error: null }); };
+          const run = (c, preview) => {
+            clearInterval(liveTimer);
+            liveT0 = Date.now();
+            liveOn = new Set(c.destinations.filter((d) => d.enabled).map((d) => d.id));
+            const cv = document.createElement('canvas'); cv.width = 640; cv.height = 360; const x = cv.getContext('2d');
+            let n = 0;
+            liveTimer = setInterval(() => {
+              n++;
+              x.fillStyle = `hsl(${(n * 3) % 360},45%,22%)`; x.fillRect(0, 0, 640, 360);
+              x.fillStyle = '#fff'; x.font = 'bold 28px sans-serif'; x.fillText(preview ? 'ภาพตัวอย่าง (เดโม)' : 'กำลังไลฟ์ (เดโม)', 30, 60);
+              x.font = '18px monospace'; x.fillText(new Date().toLocaleTimeString(), 30, 100);
+              fireL('live-preview', cv.toDataURL('image/jpeg', 0.6).split(',')[1]);
+              fireL('live-levels', { mic: Math.abs(Math.sin(n / 3)) * 0.6, desk: Math.abs(Math.sin(n / 7)) * 0.4 });
+              if (n % 10 === 0) {
+                const secs = Math.floor((Date.now() - liveT0) / 1000);
+                fireL('live-state', {
+                  running: !preview, preview, encoderFps: 60, dropped: 0, note: null, error: null,
+                  dests: preview ? [] : c.destinations.filter((d) => d.enabled).map((d) => ({ id: d.id, state: !liveOn.has(d.id) ? { kind: 'off' } : d.key.includes('bad') ? { kind: 'failed', reason: 'stream key ไม่ถูก หรือหมดอายุ — ขอ key ใหม่แล้วใส่อีกครั้ง' } : secs < 2 ? { kind: 'connecting' } : { kind: 'live', kbps: d.kbps - 50, secs } })),
+                });
+              }
+            }, 100);
+          };
+          if (cmd === 'live_devices') return { monitors: [[0, 'จอ 1 · 1920×1080'], [1, 'จอ 2 · 3840×2160']], windows: ['Minecraft', 'Google Chrome', 'OBS'], cameras: ['Logitech C920'], mics: ['Microphone (Maono)', 'Headset'], nvenc: !/nvenc=0/.test(location.search) };
+          if (cmd === 'live_get_config') {
+            liveCfg = liveCfg || { source: { kind: 'screen', monitor: 0 }, camera: { device: null, x: 0.72, y: 0.68, w: 0.25 }, canvas: { height: 1080, fps: 60, encoder: 'nvenc' }, mic: null, micVolume: 1, desktopVolume: 1, destinations: [] };
+            return [JSON.parse(JSON.stringify(liveCfg)), []];
+          }
+          if (cmd === 'live_save_config') {
+            liveCfg = JSON.parse(JSON.stringify(args.config));
+            const w = [];
+            liveCfg.destinations.filter((d) => d.enabled).forEach((d) => {
+              if (d.platform === 'facebook' && d.height > 1080) w.push(`${d.name} · Facebook: รับสูงสุด 1080p และ 9 Mbps (ตั้งไว้ ${d.height}p)`);
+              if (!d.url) w.push(`${d.name}: ยังไม่ได้ใส่ server URL`);
+              if (!d.key) w.push(`${d.name}: ยังไม่ได้ใส่ stream key`);
+            });
+            window.__liveSaved = liveCfg;
+            return w;
+          }
+          if (cmd === 'live_defaults') {
+            const url = { youtube: 'rtmp://a.rtmp.youtube.com/live2', facebook: 'rtmps://live-api-s.facebook.com:443/rtmp/' }[args.platform] || '';
+            const k = args.vertical ? 6000 : args.height >= 2160 ? (args.fps > 30 ? 35000 : 25000) : args.height >= 1440 ? (args.fps > 30 ? 18000 : 13000) : args.height >= 1080 ? (args.fps > 30 ? 9000 : 6000) : (args.fps > 30 ? 6000 : 4000);
+            return [url, k];
+          }
+          if (cmd === 'live_preview') { run(args.config, true); return; }
+          if (cmd === 'live_start') { window.__liveStarted = args.config; run(args.config, false); return; }
+          if (cmd === 'live_stop') { stopL(); return; }
+          if (cmd === 'live_gains') { window.__liveGains = args.gains; return; }
+          if (cmd === 'live_toggle') { if (args.on) liveOn.add(args.id); else liveOn.delete(args.id); return; }
+          if (cmd === 'live_status') return { running: !!liveTimer, preview: false, encoderFps: 0, dropped: 0, dests: [], note: null, error: null };
+          if (cmd === 'live_net_test') { await new Promise((r) => setTimeout(r, 800)); return [42000, `เน็ตอัปโหลด 42 Mbps — พอสำหรับทุกช่องที่เปิด (รวม ${Math.round(args.totalKbps / 1000)} Mbps)`]; }
+        }
         if (cmd === 'sub_missing') return subPack ? 0 : 1125183131;
         if (cmd === 'sub_open') { window.__demoSrc[args.path] = demoTone(3); return; }
         if (cmd === 'sub_cancel') { stopped.add('s' + args.id); return; }
@@ -3322,6 +3693,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : liveHandlers[n] ? liveHandlers[n] : handlers).push(h); return () => {}; } },
   };
 }

@@ -110,5 +110,6 @@ DirectML 1.15.4 (models\DirectML.dll)
   applications that run on Windows): https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License
 
 Rust libraries built into BossKung Downloader itself (each under MIT and/or Apache-2.0):
-  tauri, serde, ureq, zip, sha2, discord-rich-presence, ort, realfft, rustfft, hound, image, and their
+  tauri, serde, ureq, zip, sha2, discord-rich-presence, ort, realfft, rustfft, hound, image, wasapi
+  (Copyright (c) 2020 Henrik Enquist, MIT), windows-sys, and their
   dependencies - see each crate's page on https://crates.io for its license text.

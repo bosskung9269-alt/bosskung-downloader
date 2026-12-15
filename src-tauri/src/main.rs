@@ -14,6 +14,7 @@ mod songid;
 mod stems;
 mod subtitle;
 mod burn;
+mod live;
 mod updater;
 
 use downloader::{Manager, Request, Tools};
@@ -32,6 +33,7 @@ struct AppState {
     ip: Arc<inpaint::Eraser>,
     sub: subtitle::SubQueue,
     burner: burn::Burner,
+    live: live::session::Live,
     /// Kanit / Prompt from the page's files, for burning subtitles
     fonts: Arc<Vec<(String, Vec<u8>)>>,
     pasted: std::sync::atomic::AtomicU64,
@@ -385,6 +387,82 @@ fn sub_burn_cancel(id: u64, state: State<'_, AppState>) {
     state.burner.cancel(id);
 }
 
+// ---- ไลฟ์ ----
+fn live_nvenc(state: &AppState) -> bool {
+    state.tools.read().unwrap().ffmpeg_dir.as_ref().map(|d| burn::has_nvenc(&d.join("ffmpeg.exe"))).unwrap_or(false)
+}
+
+#[tauri::command]
+async fn live_devices(state: State<'_, AppState>) -> Result<live::devices::Devices, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || live::devices::list(&tools)).await.map_err(|e| e.to_string())
+}
+
+/// The saved settings with keys masked, and what will not work as set.
+#[tauri::command]
+fn live_get_config(state: State<'_, AppState>) -> (live::config::LiveConfig, Vec<String>) {
+    let c = live::config::load();
+    let w = live::config::warnings(&c, live_nvenc(&state));
+    (live::config::masked_copy(&c), w)
+}
+
+/// Saves the page's settings (a key sent back masked keeps the stored key); returns the warnings.
+#[tauri::command]
+fn live_save_config(config: live::config::LiveConfig, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let c = live::config::with_keys(config, &live::config::load());
+    live::config::save(&c)?;
+    Ok(live::config::warnings(&c, live_nvenc(&state)))
+}
+
+/// Server URL and bitrate to start a new destination with.
+#[tauri::command]
+fn live_defaults(platform: live::config::Platform, height: u32, fps: u32, vertical: bool) -> (String, u32) {
+    (live::config::default_url(platform).to_string(), live::config::default_kbps(height, fps, vertical))
+}
+
+#[tauri::command]
+fn live_preview(config: live::config::LiveConfig, state: State<'_, AppState>) -> Result<(), String> {
+    state.live.preview(live::config::with_keys(config, &live::config::load()))
+}
+
+#[tauri::command]
+fn live_start(config: live::config::LiveConfig, state: State<'_, AppState>) -> Result<(), String> {
+    let c = live::config::with_keys(config, &live::config::load());
+    live::config::save(&c)?;
+    state.live.start(c)
+}
+
+#[tauri::command]
+fn live_stop(state: State<'_, AppState>) {
+    state.live.stop();
+}
+
+#[tauri::command]
+fn live_gains(gains: live::audio::Gains, state: State<'_, AppState>) {
+    state.live.set_gains(gains);
+}
+
+#[tauri::command]
+fn live_toggle(id: String, on: bool, state: State<'_, AppState>) {
+    state.live.toggle(&id, on);
+}
+
+#[tauri::command]
+fn live_status(state: State<'_, AppState>) -> live::session::Status {
+    state.live.status()
+}
+
+/// Upload speed and advice for the enabled destinations' total bitrate.
+#[tauri::command]
+async fn live_net_test(total_kbps: u32) -> Result<(u32, String), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let k = live::net::upload_kbps()?;
+        Ok((k, live::net::suggest(k, total_kbps)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn sub_save_srt(text: String, dir: String, name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || subtitle::save_srt(&text, &dir, &name)).await.map_err(|e| e.to_string())?
@@ -550,7 +628,8 @@ fn main() {
             let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
             let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), fonts, pasted: Default::default() });
+            let live = live::session::Live::new(app.handle().clone(), tools.clone());
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), live, fonts, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -574,6 +653,17 @@ fn main() {
             sub_preview,
             sub_burn,
             sub_burn_cancel,
+            live_devices,
+            live_get_config,
+            live_defaults,
+            live_save_config,
+            live_preview,
+            live_start,
+            live_stop,
+            live_gains,
+            live_toggle,
+            live_status,
+            live_net_test,
             bg_cancel,
             bg_missing,
             pick_images,
@@ -612,8 +702,16 @@ fn main() {
             pick_folder,
             open_in_explorer
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running BossKung Downloader");
+        .build(tauri::generate_context!())
+        .expect("error while running BossKung Downloader")
+        .run(|app, event| {
+            // no stream may keep running after the window is gone
+            if let tauri::RunEvent::Exit = event {
+                if let Some(s) = app.try_state::<AppState>() {
+                    s.live.stop();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

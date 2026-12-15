@@ -22,6 +22,8 @@
 | `src-tauri/src/burn.rs` | ฝังซับลงวิดีโอด้วย FFmpeg (libass) + ภาพตัวอย่างเฟรมจริง, NVENC ถ้ามี ไม่งั้น x264; ซับพื้นใส .mov (QuickTime Animation + alpha) ไว้วางทับคลิปใน Premiere / CapCut |
 | `ui/subs.js` | ซับ: รวมชิ้นข้อความเป็นคำไทย, จัดบรรทัด, แก้ไข, SRT, สไตล์ → ASS (คาราโอเกะ / คำเด้ง / Text hook) (พอร์ตจาก CutKit, เทสต์ `node --test ui/test/`) |
 | `ui/fonts/` | ฟอนต์ Kanit / Prompt (OFL) สำหรับซับที่ฝังลงวิดีโอ |
+| `src-tauri/src/live/` | ไลฟ์: ค่าตั้ง + stream key เข้ารหัส DPAPI (`config.rs`), คำสั่ง ffmpeg ตัวหลัก/ตัวส่งต่อ (`graph.rs`), เสียงไมค์ + ในเครื่อง WASAPI (`audio.rs`), รายการอุปกรณ์ (`devices.rs`), เซสชันพรีวิว/ไลฟ์ ต่อใหม่แยกช่อง (`session.rs`), ทดสอบเน็ต (`net.rs`) |
+| `ui/live.js` | ไลฟ์: ตัวช่วยของหน้าแท็บ (แพลตฟอร์ม กล่องกล้อง ข้อความสถานะ) เทสต์ `node --test ui/test/live.test.js` |
 | `src-tauri/src/main.rs` | คำสั่งที่หน้าจอเรียกใช้ |
 | `ui/` | หน้าจอ (เปิด `ui/index.html` ผ่านเว็บเซิร์ฟเวอร์ได้เลย จะใช้ข้อมูลตัวอย่างแทน) |
 | `src-tauri/bin/` | yt-dlp.exe, ffmpeg.exe, ffprobe.exe, deno.exe (ตัวรัน JS ที่ YouTube ต้องใช้) ที่แถมไปกับตัวติดตั้ง (build.ps1 เตรียมให้) |
