@@ -30,6 +30,8 @@ pub struct Plan {
     pub encoder: Vec<String>,
     /// (destination id, args)
     pub pushers: Vec<(String, Vec<String>)>,
+    /// (ffmpeg input number, camera name), to know which camera an error is about
+    pub cameras: Vec<(usize, String)>,
 }
 
 /// Where a layer's picture comes from, found by the session (window areas, text pictures, files).
@@ -52,6 +54,12 @@ pub struct Resolved {
 
 /// `layers`: the scene's usable layers bottom to top; `ports`: the local UDP port of each enabled destination.
 pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], preview_only: bool) -> Plan {
+    plan_from(c, layers, ports, preview_only, 0.0)
+}
+
+/// Like `plan`, for an encoder started again `since` seconds into the live: its destination outputs
+/// carry on from there, so the platforms never see the stream's clock jump back.
+pub fn plan_from(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], preview_only: bool, since: f64) -> Plan {
     let gpu = c.canvas.encoder == Encoder::Nvenc;
     let (ch, fps) = (c.canvas.height, c.canvas.fps);
     let cw = even(ch as f32 * 16.0 / 9.0);
@@ -76,6 +84,7 @@ pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], previe
     });
 
     let shown: Vec<&Resolved> = layers.iter().filter(|r| r.layer.visible).collect();
+    let mut cameras: Vec<(usize, String)> = Vec::new();
     // one capture per screen (the same screen cannot be captured twice in one ffmpeg), split per layer
     let mut monitors: Vec<u32> = Vec::new();
     for r in &shown {
@@ -112,6 +121,7 @@ pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], previe
             Input::Camera(dev) => {
                 a.extend(["-f", "dshow", "-rtbufsize", "512M", "-i"].map(String::from));
                 a.push(format!("video={dev}"));
+                cameras.push((next, dev.clone()));
                 next += 1;
                 format!("[{}:v]", next - 1)
             }
@@ -225,7 +235,11 @@ pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], previe
             "-b:v".into(), format!("{k}k"), "-maxrate".into(), format!("{k}k"), "-bufsize".into(), format!("{}k", 2 * k),
             "-g".into(), (2 * d.fps).to_string(),
         ]);
-        a.extend(["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-f", "tee"].map(String::from));
+        a.extend(["-c:a", "aac", "-b:a", "160k", "-ar", "48000"].map(String::from));
+        if since > 0.0 {
+            a.extend(["-output_ts_offset".to_string(), format!("{since:.3}")]);
+        }
+        a.extend(["-f", "tee"].map(String::from));
         a.push(ps.iter().map(|p| format!("[f=mpegts:onfail=ignore]udp://127.0.0.1:{p}?pkt_size=1316")).collect::<Vec<_>>().join("|"));
     }
     a.extend(["-map", "[prev]", "-codec:v", "mjpeg", "-q:v", "7", "-f", "mjpeg", "pipe:1"].map(String::from));
@@ -236,7 +250,7 @@ pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], previe
         .filter(|d| d.enabled && !preview_only)
         .filter_map(|d| ports.iter().find(|(id, _)| *id == d.id).map(|(_, p)| (d.id.clone(), pusher(*p, &d.url, &d.key))))
         .collect();
-    Plan { encoder: a, pushers }
+    Plan { encoder: a, pushers, cameras }
 }
 
 /// A share as a short number for a filter ("0.25", "0.8", "0").
@@ -246,12 +260,16 @@ fn num(v: f32) -> String {
     if s.is_empty() { "0".into() } else { s.into() }
 }
 
-fn even(v: f32) -> u32 {
+pub(crate) fn even(v: f32) -> u32 {
     (((v / 2.0).round() as u32) * 2).max(2)
 }
 
 pub fn pusher(port: u16, url: &str, key: &str) -> Vec<String> {
-    let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-fflags", "nobuffer"].map(String::from).to_vec();
+    // -y: a file destination (tests, recording) is written again after a reconnect
+    // a short look at the stream before sending (default 5 s): a reconnect after "ใช้กับไลฟ์" is quick
+    let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-y", "-nostats", "-progress", "pipe:1", "-fflags", "nobuffer", "-analyzeduration", "1000000", "-probesize", "2000000"]
+        .map(String::from)
+        .to_vec();
     a.push("-i".into());
     // overrun_nonfatal: a slow upload drops packets here instead of stalling; timeout ends a pusher
     // whose encoder went away
@@ -411,6 +429,17 @@ mod tests {
         c.canvas = crate::live::config::Canvas { height: 1080, fps: 30, encoder: Encoder::X264 };
         let j = joined(&plan(&c, &[screen(), camera()], &ports(&c), false));
         assert!(j.contains("libx264") && j.contains("overlay=") && !j.contains("cuda") && !j.contains("nvenc"), "{j}");
+    }
+
+    #[test]
+    fn a_restarted_encoder_continues_the_clock() {
+        let c = config(vec![dest("a", 1080, 60, false), dest("b", 2160, 60, false)]);
+        let first = joined(&plan_from(&c, &[screen()], &ports(&c), false, 0.0));
+        assert!(!first.contains("-output_ts_offset"), "{first}");
+        let again = plan_from(&c, &[screen()], &ports(&c), false, 12.5);
+        let j = joined(&again);
+        assert_eq!(j.matches("-output_ts_offset 12.500").count(), 2, "every destination output: {j}");
+        assert!(!j.contains("-output_ts_offset 12.500 -f mjpeg") && !j.ends_with("12.500 pipe:1"), "the preview does not need it");
     }
 
     #[test]

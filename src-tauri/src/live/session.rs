@@ -3,7 +3,7 @@
 // a refused stream key stops that destination instead of retrying forever. Every child process is
 // killed on stop and when the app exits.
 use super::audio::{Audio, Gains, Levels};
-use super::config::{LiveConfig, Source};
+use super::config::LiveConfig;
 use super::{devices, graph};
 use crate::downloader::Tools;
 use serde::Serialize;
@@ -218,6 +218,14 @@ pub fn parse_frame(line: &str) -> Option<u64> {
     line.trim_start().strip_prefix("frame=")?.split_whitespace().next()?.parse().ok()
 }
 
+/// The ffmpeg input number in an error line ("[in#2/dshow @ …]"), to know which camera went away.
+pub fn camera_input(line: &str) -> Option<usize> {
+    let i = line.find("[in#")? + 4;
+    let rest = &line[i..];
+    let end = rest.find('/')?;
+    rest[..end].parse().ok()
+}
+
 /// An encoder error line saying the camera went away during the run.
 pub fn camera_lost(line: &str) -> bool {
     let l = line.to_lowercase();
@@ -351,6 +359,7 @@ fn app_job() -> isize {
 }
 
 /// Whether `child` is in the app's kill-on-close job.
+#[cfg(test)]
 pub fn in_app_job(child: &Child) -> bool {
     use std::os::windows::io::AsRawHandle;
     let mut inside = 0;
@@ -447,6 +456,7 @@ struct Run {
     audio: Option<Audio>,
     kids: Arc<Kids>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    onair: Onair,
 }
 
 #[derive(Clone)]
@@ -514,44 +524,129 @@ pub fn pick_window(before: Option<u64>, before_alive: bool, by_title: Option<u64
     }
 }
 
-/// Until scenes are resolved here (next step): the old source + camera as layers.
-fn legacy_layers(cfg: &LiveConfig, camera_ok: bool, area: Option<graph::Area>) -> Vec<graph::Resolved> {
-    use super::config::{Layer, LayerKind};
-    let mut v = Vec::new();
-    let (kind, input) = match (&cfg.source, area) {
-        (Source::Window { title }, Some(a)) => (LayerKind::Window { title: title.clone() }, graph::Input::Monitor { idx: a.monitor, region: Some((a.x as u32, a.y as u32, a.w, a.h)) }),
-        (Source::Screen { monitor }, _) => (LayerKind::Screen { monitor: *monitor }, graph::Input::Monitor { idx: *monitor, region: None }),
-        _ => (LayerKind::Screen { monitor: 0 }, graph::Input::Monitor { idx: 0, region: None }),
-    };
-    v.push(graph::Resolved { layer: Layer::new("src", "src", kind, 0.0, 0.0, 1.0, 1.0), input });
-    if let (Some(dev), true) = (&cfg.camera.device, camera_ok) {
-        let c = &cfg.camera;
-        v.push(graph::Resolved { layer: Layer::new("cam", "cam", LayerKind::Camera { device: dev.clone() }, c.x, c.y, c.w, c.w), input: graph::Input::Camera(dev.clone()) });
+/// What resolving layers needs from the outside world (so it can be tested without Windows or ffmpeg).
+pub struct Env<'a> {
+    /// (title, handle found before) -> (handle now, its area on screen)
+    pub window: &'a dyn Fn(&str, Option<u64>) -> (Option<u64>, Option<graph::Area>),
+    pub file_exists: &'a dyn Fn(&str) -> bool,
+    /// draws a text layer into a PNG of w x h pixels and returns its path
+    pub text_png: &'a dyn Fn(&super::config::Layer, u32, u32) -> Result<String, String>,
+}
+
+/// The scene's visible layers as sources ffmpeg can open; a layer that cannot be shown (file gone,
+/// window closed or minimised, camera lost) is left out with a Thai note. `windows` keeps each window
+/// layer's handle across restarts (its title may change).
+pub fn resolve(
+    scene: &super::config::Scene,
+    canvas: &super::config::Canvas,
+    windows: &mut HashMap<String, u64>,
+    lost_cameras: &std::collections::HashSet<String>,
+    env: &Env,
+) -> (Vec<graph::Resolved>, Vec<String>) {
+    use super::config::LayerKind;
+    use graph::Input;
+    let (ch, cw) = (canvas.height, graph::even(canvas.height as f32 * 16.0 / 9.0));
+    let (mut out, mut notes) = (Vec::new(), Vec::new());
+    for l in scene.layers.iter().filter(|l| l.visible) {
+        let input = match &l.kind {
+            LayerKind::Screen { monitor } => Some(Input::Monitor { idx: *monitor, region: None }),
+            LayerKind::Window { title } => {
+                let (h, area) = (env.window)(title, windows.get(&l.id).copied());
+                if let Some(h) = h {
+                    windows.insert(l.id.clone(), h);
+                }
+                match area {
+                    Some(a) => Some(Input::Monitor { idx: a.monitor, region: Some((a.x.max(0) as u32, a.y.max(0) as u32, a.w, a.h)) }),
+                    None => {
+                        notes.push(if h.is_some() {
+                            format!("เลเยอร์ {}: หน้าต่างถูกย่ออยู่ — ซ่อนไว้จนกว่าจะเปิดหน้าต่าง", l.name)
+                        } else {
+                            format!("เลเยอร์ {}: ไม่พบหน้าต่าง \"{title}\"", l.name)
+                        });
+                        None
+                    }
+                }
+            }
+            LayerKind::Camera { device } => {
+                if lost_cameras.contains(device) {
+                    notes.push(format!("เลเยอร์ {}: กล้องใช้งานไม่ได้ (ถูกถอดหรือมีโปรแกรมอื่นใช้อยู่)", l.name));
+                    None
+                } else {
+                    Some(Input::Camera(device.clone()))
+                }
+            }
+            LayerKind::Image { path } | LayerKind::Video { path } => {
+                if (env.file_exists)(path) {
+                    Some(if matches!(l.kind, LayerKind::Video { .. }) { Input::Video(path.clone()) } else { Input::File(path.clone()) })
+                } else {
+                    notes.push(format!("เลเยอร์ {}: ไม่พบไฟล์ {path}", l.name));
+                    None
+                }
+            }
+            LayerKind::Text { .. } => match (env.text_png)(l, graph::even(l.w * cw as f32), graph::even(l.h * ch as f32)) {
+                Ok(png) => Some(Input::File(png)),
+                Err(e) => {
+                    notes.push(format!("เลเยอร์ {}: {e}", l.name));
+                    None
+                }
+            },
+            LayerKind::Color { color } => Some(Input::Color(color.clone())),
+        };
+        if let Some(input) = input {
+            out.push(graph::Resolved { layer: l.clone(), input });
+        }
     }
-    v
+    (out, notes)
 }
 
 /// The encoder: runs, and is restarted by EncoderPolicy when it ends by itself.
-fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot) {
+/// Shared with `Live::apply`: the config the encoder uses on its next (re)start, a restart request
+/// (not a failure), and the encoder's process id.
+#[derive(Clone)]
+struct Onair {
+    cfg: Arc<Mutex<LiveConfig>>,
+    restart: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+    /// bumped by each apply: pushers reconnect at once (their ffmpeg cannot follow an encoder restart,
+    /// measured: the relay drops the next stream), not counted as a failure
+    round: Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn real_env_text(ffmpeg: std::path::PathBuf, fonts: Arc<Vec<(String, Vec<u8>)>>, canvas_h: u32) -> impl Fn(&super::config::Layer, u32, u32) -> Result<String, String> {
+    move |l: &super::config::Layer, w: u32, h: u32| {
+        use std::hash::{Hash, Hasher};
+        let super::config::LayerKind::Text { text, font, size, color, outline, border } = &l.kind else { return Err("ไม่ใช่ข้อความ".into()) };
+        let px = ((*size / 100.0) * canvas_h as f32).round().max(8.0) as u32;
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        (text, font, px, color, outline, border.to_bits(), w, h).hash(&mut hs);
+        let out = crate::subtitle::work_root().join("live-text").join(format!("text-{:016x}.png", hs.finish()));
+        if !out.is_file() {
+            let ass = super::text::text_ass(text, font, px, color, outline, *border, w, h);
+            super::text::render(&ffmpeg, &fonts, &ass, w, h, &out)?;
+        }
+        Ok(out.to_string_lossy().into_owned())
+    }
+}
+
+fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot, fonts: Arc<Vec<(String, Vec<u8>)>>) {
     let mut policy = EncoderPolicy::default();
-    let mut camera_ok = true;
-    let mut window: Option<u64> = None;
+    let mut lost: std::collections::HashSet<String> = Default::default();
+    let mut windows: HashMap<String, u64> = HashMap::new();
+    let window_env = |title: &str, before: Option<u64>| {
+        let alive = before.is_some_and(devices::window_alive);
+        let h = pick_window(before, alive, if alive { None } else { devices::find_window(title) });
+        (h, h.and_then(devices::window_area))
+    };
+    let file_env = |p: &str| std::path::Path::new(p).is_file();
+    let session_start = Instant::now();
     while !ctx.stopped() {
-        let area = match &cfg.source {
-            Source::Window { title } => {
-                let alive = window.is_some_and(devices::window_alive);
-                window = pick_window(window, alive, if alive { None } else { devices::find_window(title) });
-                let area = window.and_then(devices::window_area);
-                if area.is_none() {
-                    let why = if window.is_some() { "หน้าต่างที่เลือกถูกย่ออยู่" } else { "ไม่พบหน้าต่างที่เลือก" };
-                    ctx.status.lock().unwrap().note = Some(format!("{why} — จับทั้งจอแทน"));
-                    cfg.source = Source::Screen { monitor: 0 };
-                }
-                area
-            }
-            _ => None,
-        };
-        let plan = graph::plan(&cfg, &legacy_layers(&cfg, camera_ok, area), &ports, preview_only);
+        let cfg = onair.cfg.lock().unwrap().clone();
+        let text_env = real_env_text(ctx.ffmpeg.clone(), fonts.clone(), cfg.canvas.height);
+        let env = Env { window: &window_env, file_exists: &file_env, text_png: &text_env };
+        let (layers, notes) = resolve(super::config::active(&cfg), &cfg.canvas, &mut windows, &lost, &env);
+        ctx.status.lock().unwrap().note = if notes.is_empty() { None } else { Some(notes.join(" · ")) };
+        // a restart carries on the stream's clock from the start of the live
+        let plan = graph::plan_from(&cfg, &layers, &ports, preview_only, session_start.elapsed().as_secs_f64());
         let mut c = Command::new(&ctx.ffmpeg);
         c.args(&plan.encoder).stdout(Stdio::piped()).stderr(Stdio::piped());
         c.stdin(if preview_only { Stdio::null() } else { Stdio::piped() });
@@ -567,6 +662,7 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let pid = child.id();
         ctx.kids.0.lock().unwrap().push(child);
+        *onair.pid.lock().unwrap() = Some(pid);
         let emit = ctx.emit.clone();
         std::thread::spawn(move || {
             let mut out = out;
@@ -588,7 +684,9 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
         let st2 = stall.clone();
         // the camera going away mid-run: restart without it (the overlay already let it go)
         let camera_gone = Arc::new(AtomicBool::new(false));
-        let lost = camera_gone.clone();
+        let gone_flag = camera_gone.clone();
+        let gone_input: Arc<Mutex<Option<usize>>> = Default::default();
+        let gone_in = gone_input.clone();
         read_lines(err, tail.clone(), move |l| {
             if let Some((fps, drop)) = parse_stats(l) {
                 let mut s = status.lock().unwrap();
@@ -599,7 +697,8 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
                 st2.lock().unwrap().frame(f, began.elapsed().as_secs_f64());
             }
             if camera_lost(l) {
-                lost.store(true, Ordering::Relaxed);
+                *gone_in.lock().unwrap() = camera_input(l);
+                gone_flag.store(true, Ordering::Relaxed);
             }
         });
         // watchdog: a frozen capture never makes ffmpeg exit by itself
@@ -626,8 +725,13 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
         let ended = ctx.kids.wait(pid, &|| stop.load(Ordering::Relaxed));
         done.store(true, Ordering::Relaxed);
         *slot.0.lock().unwrap() = None;
+        *onair.pid.lock().unwrap() = None;
         if ended.is_none() || ctx.stopped() {
             return;
+        }
+        // "ใช้กับไลฟ์" / a scene switch: start again with the new layers; not a failure
+        if onair.restart.swap(false, Ordering::Relaxed) {
+            continue;
         }
         std::thread::sleep(Duration::from_millis(300)); // let the last stderr lines arrive
         if began.elapsed() > Duration::from_secs(60) {
@@ -635,10 +739,15 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
         }
         let text: Vec<String> = tail.lock().unwrap().iter().filter(|l| parse_stats(l).is_none()).cloned().collect();
         match policy.next(&text.join("\n")) {
-            Decision::Restart { drop_camera, whole_screen, note } => {
-                camera_ok &= !drop_camera;
-                if whole_screen {
-                    cfg.source = Source::Screen { monitor: 0 };
+            Decision::Restart { drop_camera, note, .. } => {
+                if drop_camera {
+                    // the camera named by its input, or every camera when ffmpeg did not say which
+                    match gone_input.lock().unwrap().and_then(|i| plan.cameras.iter().find(|(n, _)| *n == i)) {
+                        Some((_, dev)) => {
+                            lost.insert(dev.clone());
+                        }
+                        None => lost.extend(plan.cameras.iter().map(|(_, d)| d.clone())),
+                    }
                 }
                 ctx.status.lock().unwrap().note = Some(note);
             }
@@ -657,10 +766,11 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
 }
 
 /// One destination: pusher, its progress, reconnects; a refused key ends it.
-fn pusher_loop(ctx: Ctx, id: String, args: Vec<String>, toggles: Arc<Mutex<HashMap<String, bool>>>) {
+fn pusher_loop(ctx: Ctx, id: String, args: Vec<String>, toggles: Arc<Mutex<HashMap<String, bool>>>, round: Arc<std::sync::atomic::AtomicU64>) {
     let on = || *toggles.lock().unwrap().get(&id).unwrap_or(&false);
     let mut retry = Retry::default();
     while !ctx.stopped() {
+        let my_round = round.load(Ordering::Relaxed);
         if !on() {
             ctx.set_dest(&id, DestState::Off);
             std::thread::sleep(Duration::from_millis(300));
@@ -708,17 +818,18 @@ fn pusher_loop(ctx: Ctx, id: String, args: Vec<String>, toggles: Arc<Mutex<HashM
         let began = Instant::now();
         let stop = ctx.stop.clone();
         let (kids, toggles2, id2) = (ctx.kids.clone(), toggles.clone(), id.clone());
+        let round2 = round.clone();
         let ended = ctx.kids.wait(pid, &|| {
-            if !*toggles2.lock().unwrap().get(&id2).unwrap_or(&false) {
-                kids.kill(pid); // switched off during the live
+            if !*toggles2.lock().unwrap().get(&id2).unwrap_or(&false) || round2.load(Ordering::Relaxed) != my_round {
+                kids.kill(pid); // switched off during the live, or the picture was applied anew
             }
             stop.load(Ordering::Relaxed)
         });
         if ended.is_none() || ctx.stopped() {
             return;
         }
-        if !on() {
-            continue;
+        if !on() || round.load(Ordering::Relaxed) != my_round {
+            continue; // reconnect at once with the new picture
         }
         let ran = began.elapsed().as_secs();
         std::thread::sleep(Duration::from_millis(200));
@@ -748,18 +859,41 @@ pub struct Live {
     run: Mutex<Option<Run>>,
     status: Arc<Mutex<Status>>,
     toggles: Arc<Mutex<HashMap<String, bool>>>,
+    /// Kanit / Prompt for text layers
+    fonts: Arc<Vec<(String, Vec<u8>)>>,
 }
 
 impl Live {
-    pub fn new(app: tauri::AppHandle, tools: Arc<std::sync::RwLock<Tools>>) -> Self {
+    pub fn new(app: tauri::AppHandle, tools: Arc<std::sync::RwLock<Tools>>, fonts: Arc<Vec<(String, Vec<u8>)>>) -> Self {
         use tauri::Emitter;
-        Self::with_emit(tools, Arc::new(move |name, value| {
+        let mut l = Self::with_emit(tools, Arc::new(move |name, value| {
             let _ = app.emit(name, value);
-        }))
+        }));
+        l.fonts = fonts;
+        l
     }
 
     pub fn with_emit(tools: Arc<std::sync::RwLock<Tools>>, emit: Emit) -> Self {
-        Live { emit, tools, gains: Default::default(), run: Mutex::new(None), status: Default::default(), toggles: Default::default() }
+        Live { emit, tools, gains: Default::default(), run: Mutex::new(None), status: Default::default(), toggles: Default::default(), fonts: Default::default() }
+    }
+
+    /// "ใช้กับไลฟ์" / a scene switch: the running encoder starts again with these scenes; the
+    /// destinations' connections are left alone.
+    pub fn apply(&self, c: &LiveConfig) -> Result<(), String> {
+        let run = self.run.lock().unwrap();
+        let run = run.as_ref().ok_or("ยังไม่ได้เริ่มไลฟ์หรือพรีวิว")?;
+        {
+            let mut cfg = run.onair.cfg.lock().unwrap();
+            cfg.scenes = c.scenes.clone();
+            cfg.active_scene = c.active_scene.clone();
+            super::config::migrate(&mut cfg);
+        }
+        if let Some(pid) = *run.onair.pid.lock().unwrap() {
+            run.onair.restart.store(true, Ordering::Relaxed);
+            run.kids.kill(pid);
+        }
+        run.onair.round.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn status(&self) -> Status {
@@ -783,7 +917,8 @@ impl Live {
         self.begin(c, false)
     }
 
-    fn begin(&self, c: LiveConfig, preview_only: bool) -> Result<(), String> {
+    fn begin(&self, mut c: LiveConfig, preview_only: bool) -> Result<(), String> {
+        super::config::migrate(&mut c); // there is always a scene to put on air
         self.stop();
         let ffmpeg = self.tools.read().unwrap().ffmpeg_dir.as_ref().map(|d| d.join("ffmpeg.exe")).filter(|p| p.is_file())
             .ok_or("ไม่พบ FFmpeg — ไปที่ ☰ → ส่วนประกอบที่จำเป็น")?;
@@ -821,13 +956,15 @@ impl Live {
         );
         let mut threads = Vec::new();
         let plan = graph::plan(&c, &[], &ports, preview_only);
+        let onair = Onair { cfg: Arc::new(Mutex::new(c.clone())), restart: Default::default(), pid: Default::default(), round: Default::default() };
         {
-            let (ctx, c, ports) = (ctx.clone(), c.clone(), ports.clone());
-            threads.push(std::thread::spawn(move || encoder_loop(ctx, c, preview_only, ports, slot)));
+            let (ctx, onair, ports, fonts) = (ctx.clone(), onair.clone(), ports.clone(), self.fonts.clone());
+            threads.push(std::thread::spawn(move || encoder_loop(ctx, onair, preview_only, ports, slot, fonts)));
         }
         for (id, args) in plan.pushers {
             let (ctx, toggles) = (ctx.clone(), self.toggles.clone());
-            threads.push(std::thread::spawn(move || pusher_loop(ctx, id, args, toggles)));
+            let round = onair.round.clone();
+            threads.push(std::thread::spawn(move || pusher_loop(ctx, id, args, toggles, round)));
         }
         {
             let ctx = ctx.clone();
@@ -849,7 +986,7 @@ impl Live {
                 (ctx.emit)("live-state", serde_json::to_value(s).unwrap());
             }));
         }
-        *self.run.lock().unwrap() = Some(Run { stop, audio: Some(audio), kids, threads });
+        *self.run.lock().unwrap() = Some(Run { stop, audio: Some(audio), kids, threads, onair });
         Ok(())
     }
 
@@ -984,6 +1121,67 @@ mod tests {
         assert_eq!(parse_gpu("NVIDIA-SMI has failed"), None);
     }
 
+    fn scene(layers: Vec<super::super::config::Layer>) -> super::super::config::Scene {
+        super::super::config::Scene { id: "s".into(), name: "s".into(), layers }
+    }
+
+    fn env_all_ok() -> (
+        impl Fn(&str, Option<u64>) -> (Option<u64>, Option<graph::Area>),
+        impl Fn(&str) -> bool,
+        impl Fn(&super::super::config::Layer, u32, u32) -> Result<String, String>,
+    ) {
+        (
+            |title: &str, _| if title == "Game" { (Some(7), Some(graph::Area { monitor: 1, x: 10, y: 20, w: 800, h: 600 })) } else { (None, None) },
+            |p: &str| !p.contains("missing"),
+            |l: &super::super::config::Layer, w, h| Ok(format!("C:/t/{}-{w}x{h}.png", l.id)),
+        )
+    }
+
+    #[test]
+    fn missing_files_are_left_out() {
+        use super::super::config::{Canvas, Encoder, Layer, LayerKind};
+        let (w, f, tx) = env_all_ok();
+        let env = Env { window: &w, file_exists: &f, text_png: &tx };
+        let s = scene(vec![
+            Layer::new("a", "จอ", LayerKind::Screen { monitor: 0 }, 0.0, 0.0, 1.0, 1.0),
+            Layer::new("b", "โลโก้", LayerKind::Image { path: "C:/missing.png".into() }, 0.0, 0.0, 0.1, 0.1),
+            Layer::new("c", "เกม", LayerKind::Window { title: "Game".into() }, 0.5, 0.0, 0.5, 0.5),
+            Layer::new("d", "ชื่อ", LayerKind::Text { text: "สวัสดี".into(), font: "Kanit".into(), size: 6.0, color: "#ffffff".into(), outline: "#000000".into(), border: 8.0 }, 0.0, 0.8, 0.5, 0.1),
+            Layer::new("e", "ปิดอยู่", LayerKind::Window { title: "Closed".into() }, 0.0, 0.0, 0.2, 0.2),
+        ]);
+        let canvas = Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc };
+        let mut windows = HashMap::new();
+        let (r, notes) = resolve(&s, &canvas, &mut windows, &Default::default(), &env);
+        let ids: Vec<&str> = r.iter().map(|x| x.layer.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c", "d"], "missing file and closed window left out, order kept");
+        assert_eq!(r[1].input, graph::Input::Monitor { idx: 1, region: Some((10, 20, 800, 600)) });
+        assert_eq!(r[2].input, graph::Input::File("C:/t/d-960x108.png".into()), "text drawn at its box size");
+        assert_eq!(windows.get("c"), Some(&7), "the window handle is kept");
+        assert!(notes.iter().any(|n| n.contains("โลโก้")) && notes.iter().any(|n| n.contains("ปิดอยู่")), "{notes:?}");
+    }
+
+    #[test]
+    fn lost_camera_drops_only_that_layer() {
+        use super::super::config::{Canvas, Encoder, Layer, LayerKind};
+        let (w, f, tx) = env_all_ok();
+        let env = Env { window: &w, file_exists: &f, text_png: &tx };
+        let s = scene(vec![
+            Layer::new("a", "กล้อง A", LayerKind::Camera { device: "Cam A".into() }, 0.0, 0.0, 0.3, 0.3),
+            Layer::new("b", "กล้อง B", LayerKind::Camera { device: "Cam B".into() }, 0.5, 0.0, 0.3, 0.3),
+        ]);
+        let lost: std::collections::HashSet<String> = ["Cam A".to_string()].into();
+        let (r, notes) = resolve(&s, &Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc }, &mut HashMap::new(), &lost, &env);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].input, graph::Input::Camera("Cam B".into()));
+        assert!(notes.iter().any(|n| n.contains("กล้อง A")), "{notes:?}");
+    }
+
+    #[test]
+    fn the_lost_camera_is_told_by_its_input() {
+        assert_eq!(camera_input("[in#2/dshow @ 000001] Error during demuxing: I/O error"), Some(2));
+        assert_eq!(camera_input("[dshow @ 0] Device lost"), None);
+    }
+
     #[test]
     fn encoder_exit_restarts_once() {
         let mut p = EncoderPolicy::default();
@@ -1074,6 +1272,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_restarts_only_the_encoder() {
+        let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin");
+        let tools = Arc::new(std::sync::RwLock::new(Tools { ytdlp: bin.join("yt-dlp.exe"), ffmpeg_dir: Some(bin), deno: None, fpcalc: None }));
+        let live = Live::with_emit(tools, Arc::new(|_: &str, _: serde_json::Value| {}));
+        let mut c = LiveConfig::default();
+        super::super::config::migrate(&mut c);
+        assert!(live.apply(&c).is_err(), "nothing running yet");
+        live.preview(c.clone()).unwrap();
+        let pid = || live.run.lock().unwrap().as_ref().and_then(|r| *r.onair.pid.lock().unwrap());
+        let wait = |f: &dyn Fn() -> bool| { for _ in 0..50 { if f() { return true } std::thread::sleep(Duration::from_millis(100)); } false };
+        assert!(wait(&|| pid().is_some()), "encoder started");
+        let first = pid().unwrap();
+        c.scenes[0].layers.push(super::super::config::Layer::new("x", "กล่อง", super::super::config::LayerKind::Color { color: "#ff0000".into() }, 0.0, 0.0, 0.2, 0.2));
+        live.apply(&c).unwrap();
+        assert!(wait(&|| pid().is_some_and(|p| p != first)), "a new encoder with the new layers");
+        let on_air = live.run.lock().unwrap().as_ref().unwrap().onair.cfg.lock().unwrap().clone();
+        assert_eq!(on_air.scenes[0].layers.len(), 2);
+        assert!(live.status().preview && live.status().error.is_none(), "a restart asked for is not a failure");
+        live.stop();
+    }
+
+    #[test]
     fn stop_kills_all_children() {
         let kids = Kids::default();
         let a = kids.spawn(Command::new("ping").args(["-n", "30", "127.0.0.1"])).unwrap();
@@ -1120,9 +1340,33 @@ mod live_check {
         live.preview(c.clone()).unwrap();
         std::thread::sleep(Duration::from_secs(4));
         let previews = *seen.lock().unwrap().get("live-preview").unwrap_or(&0);
-        live.start(c).unwrap();
-        std::thread::sleep(Duration::from_secs(10));
-        println!("state while live: {}", last_state.lock().unwrap());
+        live.start(c.clone()).unwrap();
+        std::thread::sleep(Duration::from_secs(6));
+        // "ใช้กับไลฟ์" halfway: a second scene with a colour box goes on air; the destination must keep
+        // its connection (its clock keeps counting instead of starting again)
+        let mut c2 = c.clone();
+        super::super::config::migrate(&mut c2);
+        let mut s2 = c2.scenes[0].clone();
+        s2.id = "scene-2".into();
+        s2.layers.push(super::super::config::Layer::new("box", "กล่อง", super::super::config::LayerKind::Color { color: "#ff8800".into() }, 0.0, 0.8, 1.0, 0.2));
+        c2.scenes.push(s2);
+        c2.active_scene = "scene-2".into();
+        live.apply(&c2).unwrap();
+        let applied = Instant::now();
+        let mut back = None;
+        while applied.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(250));
+            if last_state.lock().unwrap().contains("\"kind\":\"live\"") && applied.elapsed() > Duration::from_millis(600) {
+                back = Some(applied.elapsed());
+                break;
+            }
+        }
+        println!("live again {back:?} after the apply");
+        let state = last_state.lock().unwrap().clone();
+        println!("state while live: {state}");
+        let v: serde_json::Value = serde_json::from_str(&state).unwrap();
+        // the destination reconnected by itself after the apply and is live with the new picture
+        assert_eq!(v["dests"][0]["state"]["kind"], "live", "{state}");
         live.stop();
         let out = dir.join("out.flv");
         let probe = Command::new(bin.join("ffprobe.exe")).args(["-v", "error", "-show_entries", "format=duration:stream=codec_name,width,height", "-of", "csv=p=0"]).arg(&out).output().unwrap();
@@ -1158,7 +1402,11 @@ mod live_check_window {
             }
         }));
         let mut c = LiveConfig::default();
-        c.source = Source::Window { title: title.clone() };
+        c.scenes = vec![super::super::config::Scene {
+            id: "s".into(),
+            name: "s".into(),
+            layers: vec![super::super::config::Layer::new("w", "หน้าต่าง", super::super::config::LayerKind::Window { title: title.clone() }, 0.0, 0.0, 1.0, 1.0)],
+        }];
         live.preview(c).unwrap();
         std::thread::sleep(Duration::from_secs(20));
         let st = live.status();

@@ -432,6 +432,14 @@ fn live_start(config: live::config::LiveConfig, state: State<'_, AppState>) -> R
     state.live.start(c)
 }
 
+/// "ใช้กับไลฟ์" / scene switch while previewing or live: the encoder restarts with these scenes.
+#[tauri::command]
+fn live_apply(config: live::config::LiveConfig, state: State<'_, AppState>) -> Result<(), String> {
+    let c = live::config::with_keys(config, &live::config::load());
+    live::config::save(&c)?;
+    state.live.apply(&c)
+}
+
 #[tauri::command]
 fn live_stop(state: State<'_, AppState>) {
     state.live.stop();
@@ -628,7 +636,7 @@ fn main() {
             let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
             let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
-            let live = live::session::Live::new(app.handle().clone(), tools.clone());
+            let live = live::session::Live::new(app.handle().clone(), tools.clone(), fonts.clone());
             app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), live, fonts, pasted: Default::default() });
             Ok(())
         })
@@ -660,6 +668,7 @@ fn main() {
             live_preview,
             live_start,
             live_stop,
+            live_apply,
             live_gains,
             live_toggle,
             live_status,

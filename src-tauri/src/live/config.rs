@@ -125,7 +125,9 @@ pub struct Destination {
 #[serde(rename_all = "camelCase", default)]
 pub struct LiveConfig {
     /// old settings (before scenes): read once and moved into the first scene by `migrate`
+    #[serde(skip_serializing)]
     pub source: Source,
+    #[serde(skip_serializing)]
     pub camera: Camera,
     pub scenes: Vec<Scene>,
     pub active_scene: String,
