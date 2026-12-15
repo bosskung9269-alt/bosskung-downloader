@@ -89,6 +89,11 @@ fn monitor_rects() -> Vec<(isize, (i32, i32, i32, i32))> {
     v
 }
 
+/// How many screens there are now.
+pub fn monitor_count() -> usize {
+    monitor_rects().len()
+}
+
 /// Whether a window handle found earlier still belongs to a window.
 pub fn window_alive(hwnd: u64) -> bool {
     // SAFETY: IsWindow only checks the handle value.

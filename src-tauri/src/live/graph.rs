@@ -125,6 +125,13 @@ pub fn plan_from(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], p
                 next += 1;
                 format!("[{}:v]", next - 1)
             }
+            // the gif reader has no -loop option (ffmpeg would exit): a gif plays and repeats like a video
+            Input::File(path) if path.to_lowercase().ends_with(".gif") => {
+                a.extend(["-stream_loop", "-1", "-re", "-i"].map(String::from));
+                a.push(path.clone());
+                next += 1;
+                format!("[{}:v]", next - 1)
+            }
             Input::File(path) => {
                 a.extend(["-loop", "1", "-framerate", "1", "-i"].map(String::from));
                 a.push(path.clone());
@@ -411,6 +418,15 @@ mod tests {
         let j = joined(&plan(&c, &[s], &ports(&c), false));
         assert!(j.contains("crop=iw*0.8:ih*0.8:iw*0.1:ih*0"), "{j}");
         assert!(j.contains("colorchannelmixer=aa=0.5") && j.contains("format=yuva420p"), "{j}");
+    }
+
+    #[test]
+    fn a_gif_picture_loops_like_a_video() {
+        // the gif reader has no -loop option: with it ffmpeg exits and the live stops (measured)
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let gif = Resolved { layer: layer("g", LayerKind::Image { path: "C:/x/logo.GIF".into() }, 0.0, 0.0, 0.2, 0.2), input: Input::File("C:/x/logo.GIF".into()) };
+        let j = joined(&plan(&c, &[gif], &ports(&c), false));
+        assert!(j.contains("-stream_loop -1 -re -i C:/x/logo.GIF") && !j.contains("-loop 1"), "{j}");
     }
 
     #[test]

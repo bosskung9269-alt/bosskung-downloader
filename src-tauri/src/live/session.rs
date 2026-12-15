@@ -531,6 +531,15 @@ pub struct Env<'a> {
     pub file_exists: &'a dyn Fn(&str) -> bool,
     /// draws a text layer into a PNG of w x h pixels and returns its path
     pub text_png: &'a dyn Fn(&super::config::Layer, u32, u32) -> Result<String, String>,
+    /// how many screens there are now
+    pub monitors: usize,
+}
+
+/// The file in an "Error opening input file …" line: a picture or video ffmpeg could not open.
+pub fn failed_input(line: &str) -> Option<String> {
+    let i = line.find("Error opening input file ")? + "Error opening input file ".len();
+    let p = line[i..].trim().trim_end_matches('.').trim();
+    (!p.is_empty()).then(|| p.to_string())
 }
 
 /// The scene's visible layers as sources ffmpeg can open; a layer that cannot be shown (file gone,
@@ -539,21 +548,37 @@ pub struct Env<'a> {
 pub fn resolve(
     scene: &super::config::Scene,
     canvas: &super::config::Canvas,
-    windows: &mut HashMap<String, u64>,
-    lost_cameras: &std::collections::HashSet<String>,
+    windows: &mut HashMap<String, (String, u64)>,
+    broken: &std::collections::HashSet<String>,
     env: &Env,
 ) -> (Vec<graph::Resolved>, Vec<String>) {
     use super::config::LayerKind;
     use graph::Input;
     let (ch, cw) = (canvas.height, graph::even(canvas.height as f32 * 16.0 / 9.0));
     let (mut out, mut notes) = (Vec::new(), Vec::new());
+    let mut cameras_used: Vec<&str> = Vec::new();
     for l in scene.layers.iter().filter(|l| l.visible) {
         let input = match &l.kind {
-            LayerKind::Screen { monitor } => Some(Input::Monitor { idx: *monitor, region: None }),
+            LayerKind::Screen { monitor } => {
+                if (*monitor as usize) < env.monitors {
+                    Some(Input::Monitor { idx: *monitor, region: None })
+                } else {
+                    notes.push(format!("เลเยอร์ {}: ไม่พบจอที่ {}", l.name, monitor + 1));
+                    None
+                }
+            }
             LayerKind::Window { title } => {
-                let (h, area) = (env.window)(title, windows.get(&l.id).copied());
-                if let Some(h) = h {
-                    windows.insert(l.id.clone(), h);
+                // the handle found before for this scene's layer, unless the layer now names another window
+                let key = format!("{}/{}", scene.id, l.id);
+                let before = windows.get(&key).filter(|(t, _)| t == title).map(|(_, h)| *h);
+                let (h, area) = (env.window)(title, before);
+                match h {
+                    Some(h) => {
+                        windows.insert(key, (title.clone(), h));
+                    }
+                    None => {
+                        windows.remove(&key);
+                    }
                 }
                 match area {
                     Some(a) => Some(Input::Monitor { idx: a.monitor, region: Some((a.x.max(0) as u32, a.y.max(0) as u32, a.w, a.h)) }),
@@ -568,15 +593,26 @@ pub fn resolve(
                 }
             }
             LayerKind::Camera { device } => {
-                if lost_cameras.contains(device) {
+                if device.is_empty() {
+                    notes.push(format!("เลเยอร์ {}: ยังไม่ได้เลือกกล้อง", l.name));
+                    None
+                } else if cameras_used.contains(&device.as_str()) {
+                    // one camera can be opened once: a second layer on it would make ffmpeg fail
+                    notes.push(format!("เลเยอร์ {}: กล้องนี้ใช้ในเลเยอร์อื่นแล้ว", l.name));
+                    None
+                } else if broken.contains(device) {
                     notes.push(format!("เลเยอร์ {}: กล้องใช้งานไม่ได้ (ถูกถอดหรือมีโปรแกรมอื่นใช้อยู่)", l.name));
                     None
                 } else {
+                    cameras_used.push(device);
                     Some(Input::Camera(device.clone()))
                 }
             }
             LayerKind::Image { path } | LayerKind::Video { path } => {
-                if (env.file_exists)(path) {
+                if broken.contains(path) {
+                    notes.push(format!("เลเยอร์ {}: เปิดไฟล์ {path} ไม่ได้", l.name));
+                    None
+                } else if (env.file_exists)(path) {
                     Some(if matches!(l.kind, LayerKind::Video { .. }) { Input::Video(path.clone()) } else { Input::File(path.clone()) })
                 } else {
                     notes.push(format!("เลเยอร์ {}: ไม่พบไฟล์ {path}", l.name));
@@ -630,8 +666,9 @@ fn real_env_text(ffmpeg: std::path::PathBuf, fonts: Arc<Vec<(String, Vec<u8>)>>,
 
 fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot, fonts: Arc<Vec<(String, Vec<u8>)>>) {
     let mut policy = EncoderPolicy::default();
+    // cameras that went away and files ffmpeg could not open: left out from then on
     let mut lost: std::collections::HashSet<String> = Default::default();
-    let mut windows: HashMap<String, u64> = HashMap::new();
+    let mut windows: HashMap<String, (String, u64)> = HashMap::new();
     let window_env = |title: &str, before: Option<u64>| {
         let alive = before.is_some_and(devices::window_alive);
         let h = pick_window(before, alive, if alive { None } else { devices::find_window(title) });
@@ -640,9 +677,10 @@ fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, 
     let file_env = |p: &str| std::path::Path::new(p).is_file();
     let session_start = Instant::now();
     while !ctx.stopped() {
+        let my_round = onair.round.load(Ordering::Relaxed);
         let cfg = onair.cfg.lock().unwrap().clone();
         let text_env = real_env_text(ctx.ffmpeg.clone(), fonts.clone(), cfg.canvas.height);
-        let env = Env { window: &window_env, file_exists: &file_env, text_png: &text_env };
+        let env = Env { window: &window_env, file_exists: &file_env, text_png: &text_env, monitors: devices::monitor_count() };
         let (layers, notes) = resolve(super::config::active(&cfg), &cfg.canvas, &mut windows, &lost, &env);
         ctx.status.lock().unwrap().note = if notes.is_empty() { None } else { Some(notes.join(" · ")) };
         // a restart carries on the stream's clock from the start of the live
@@ -663,6 +701,11 @@ fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, 
         let pid = child.id();
         ctx.kids.0.lock().unwrap().push(child);
         *onair.pid.lock().unwrap() = Some(pid);
+        // an apply that came while this encoder was being prepared (it saw no pid): start again with it
+        if onair.round.load(Ordering::Relaxed) != my_round {
+            onair.restart.store(true, Ordering::Relaxed);
+            ctx.kids.kill(pid);
+        }
         let emit = ctx.emit.clone();
         std::thread::spawn(move || {
             let mut out = out;
@@ -738,6 +781,10 @@ fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, 
             policy = EncoderPolicy::default(); // a long good run earns a fresh restart
         }
         let text: Vec<String> = tail.lock().unwrap().iter().filter(|l| parse_stats(l).is_none()).cloned().collect();
+        // a picture or video ffmpeg could not open: leave that layer out next time
+        for f in text.iter().filter_map(|l| failed_input(l)) {
+            lost.insert(f);
+        }
         match policy.next(&text.join("\n")) {
             Decision::Restart { drop_camera, note, .. } => {
                 if drop_camera {
@@ -1141,7 +1188,7 @@ mod tests {
     fn missing_files_are_left_out() {
         use super::super::config::{Canvas, Encoder, Layer, LayerKind};
         let (w, f, tx) = env_all_ok();
-        let env = Env { window: &w, file_exists: &f, text_png: &tx };
+        let env = Env { window: &w, file_exists: &f, text_png: &tx, monitors: 2 };
         let s = scene(vec![
             Layer::new("a", "จอ", LayerKind::Screen { monitor: 0 }, 0.0, 0.0, 1.0, 1.0),
             Layer::new("b", "โลโก้", LayerKind::Image { path: "C:/missing.png".into() }, 0.0, 0.0, 0.1, 0.1),
@@ -1156,15 +1203,63 @@ mod tests {
         assert_eq!(ids, vec!["a", "c", "d"], "missing file and closed window left out, order kept");
         assert_eq!(r[1].input, graph::Input::Monitor { idx: 1, region: Some((10, 20, 800, 600)) });
         assert_eq!(r[2].input, graph::Input::File("C:/t/d-960x108.png".into()), "text drawn at its box size");
-        assert_eq!(windows.get("c"), Some(&7), "the window handle is kept");
+        assert_eq!(windows.get("s/c"), Some(&("Game".to_string(), 7)), "the window handle is kept for this scene's layer");
         assert!(notes.iter().any(|n| n.contains("โลโก้")) && notes.iter().any(|n| n.contains("ปิดอยู่")), "{notes:?}");
+    }
+
+    #[test]
+    fn copied_and_changed_window_layers_find_their_own_window() {
+        use super::super::config::{Canvas, Encoder, Layer, LayerKind};
+        let (w, f, tx) = env_all_ok();
+        let looked: std::cell::RefCell<Vec<(String, Option<u64>)>> = Default::default();
+        let win = |title: &str, before: Option<u64>| {
+            looked.borrow_mut().push((title.to_string(), before));
+            w(title, before)
+        };
+        let env = Env { window: &win, file_exists: &f, text_png: &tx, monitors: 2 };
+        let canvas = Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc };
+        let mut windows = HashMap::new();
+        let a = scene(vec![Layer::new("layer-2", "เกม", LayerKind::Window { title: "Game".into() }, 0.0, 0.0, 1.0, 1.0)]);
+        resolve(&a, &canvas, &mut windows, &Default::default(), &env);
+        // scene B copied the layer (same id) and points it at another window
+        let mut b = scene(vec![Layer::new("layer-2", "เบราว์เซอร์", LayerKind::Window { title: "Browser".into() }, 0.0, 0.0, 1.0, 1.0)]);
+        b.id = "s2".into();
+        resolve(&b, &canvas, &mut windows, &Default::default(), &env);
+        assert_eq!(looked.borrow()[1], ("Browser".to_string(), None), "not scene A's window");
+        // scene A's layer changed to another title: its old window is not reused
+        let mut a2 = a.clone();
+        a2.layers[0].kind = LayerKind::Window { title: "Other".into() };
+        resolve(&a2, &canvas, &mut windows, &Default::default(), &env);
+        assert_eq!(looked.borrow()[2], ("Other".to_string(), None));
+    }
+
+    #[test]
+    fn layers_that_would_stop_the_live_are_skipped() {
+        use super::super::config::{Canvas, Encoder, Layer, LayerKind};
+        let (w, f, tx) = env_all_ok();
+        let env = Env { window: &w, file_exists: &f, text_png: &tx, monitors: 1 };
+        let s = scene(vec![
+            Layer::new("a", "จอ 2", LayerKind::Screen { monitor: 1 }, 0.0, 0.0, 1.0, 1.0),
+            Layer::new("b", "กล้องว่าง", LayerKind::Camera { device: "".into() }, 0.0, 0.0, 0.2, 0.2),
+            Layer::new("c", "กล้อง 1", LayerKind::Camera { device: "Cam".into() }, 0.0, 0.0, 0.2, 0.2),
+            Layer::new("d", "กล้องซ้ำ", LayerKind::Camera { device: "Cam".into() }, 0.5, 0.0, 0.2, 0.2),
+            Layer::new("e", "โลโก้เสีย", LayerKind::Image { path: "C:/bad.png".into() }, 0.0, 0.0, 0.2, 0.2),
+        ]);
+        let broken: std::collections::HashSet<String> = ["C:/bad.png".to_string()].into();
+        let (r, notes) = resolve(&s, &Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc }, &mut HashMap::new(), &broken, &env);
+        assert_eq!(r.iter().map(|x| x.layer.id.as_str()).collect::<Vec<_>>(), vec!["c"], "{notes:?}");
+        for name in ["จอ 2", "กล้องว่าง", "กล้องซ้ำ", "โลโก้เสีย"] {
+            assert!(notes.iter().any(|n| n.contains(name)), "{name}: {notes:?}");
+        }
+        assert_eq!(failed_input("Error opening input file C:\\pics\\bad.png."), Some("C:\\pics\\bad.png".into()));
+        assert_eq!(failed_input("[in#2 @ 0] Error opening input: Invalid data found when processing input"), None);
     }
 
     #[test]
     fn lost_camera_drops_only_that_layer() {
         use super::super::config::{Canvas, Encoder, Layer, LayerKind};
         let (w, f, tx) = env_all_ok();
-        let env = Env { window: &w, file_exists: &f, text_png: &tx };
+        let env = Env { window: &w, file_exists: &f, text_png: &tx, monitors: 2 };
         let s = scene(vec![
             Layer::new("a", "กล้อง A", LayerKind::Camera { device: "Cam A".into() }, 0.0, 0.0, 0.3, 0.3),
             Layer::new("b", "กล้อง B", LayerKind::Camera { device: "Cam B".into() }, 0.5, 0.0, 0.3, 0.3),
