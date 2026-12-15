@@ -321,6 +321,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "ureq",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

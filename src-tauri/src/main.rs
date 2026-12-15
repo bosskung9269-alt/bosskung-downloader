@@ -14,6 +14,7 @@ mod songid;
 mod stems;
 mod subtitle;
 mod burn;
+mod live;
 mod updater;
 
 use downloader::{Manager, Request, Tools};
