@@ -1,7 +1,7 @@
 // ffmpeg command lines for ไลฟ์: the encoder (capture, camera, compose, one encode per output profile,
 // each destination's copy to a local UDP port, MJPEG preview to stdout) and one pusher per destination
 // (UDP -> RTMP, stream copy). The graph follows the measurements in live/mod.rs.
-use super::config::{Destination, Encoder, LiveConfig, Source};
+use super::config::{Destination, Encoder, Layer, LiveConfig};
 
 /// A window's place on its screen (pixels, relative to that screen), for capturing it with ddagrab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,16 +32,34 @@ pub struct Plan {
     pub pushers: Vec<(String, Vec<String>)>,
 }
 
-/// `window`: where the window is when the source is a window (found by title beforehand);
-/// `ports`: the local UDP port of each enabled destination.
-pub fn plan(c: &LiveConfig, camera_ok: bool, window: Option<Area>, ports: &[(String, u16)], preview_only: bool) -> Plan {
+/// Where a layer's picture comes from, found by the session (window areas, text pictures, files).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    /// a screen; `region` = (x, y, w, h) in its pixels for a window
+    Monitor { idx: u32, region: Option<(u32, u32, u32, u32)> },
+    Camera(String),
+    /// a picture: image layers and text drawn to PNG
+    File(String),
+    Video(String),
+    Color(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    pub layer: Layer,
+    pub input: Input,
+}
+
+/// `layers`: the scene's usable layers bottom to top; `ports`: the local UDP port of each enabled destination.
+pub fn plan(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], preview_only: bool) -> Plan {
     let gpu = c.canvas.encoder == Encoder::Nvenc;
     let (ch, fps) = (c.canvas.height, c.canvas.fps);
     let cw = even(ch as f32 * 16.0 / 9.0);
     let mut a: Vec<String> = ["-hide_banner", "-v", "error", "-stats", "-stats_period", "1", "-y"].map(String::from).to_vec();
+    let mut g: Vec<String> = Vec::new();
 
-    // inputs: 0 = sound from Rust (live only), then the camera
-    let mut next = 0;
+    // inputs: 0 = sound from Rust (live only), then one per camera / picture / video layer
+    let mut next = 0usize;
     let audio = if preview_only {
         None
     } else {
@@ -49,52 +67,105 @@ pub fn plan(c: &LiveConfig, camera_ok: bool, window: Option<Area>, ports: &[(Str
         next += 1;
         Some(next - 1)
     };
-    let camera = match (&c.camera.device, camera_ok) {
-        (Some(dev), true) => {
-            a.extend(["-f", "dshow", "-rtbufsize", "512M", "-i"].map(String::from));
-            a.push(format!("video={dev}"));
-            Some(next)
-        }
-        _ => None,
-    };
 
-    // the picture: capture at its own size, then the canvas on the card (or on the CPU without NVENC)
-    let capture = match (&c.source, window) {
-        // a window = its area of the screen: screen capture always sends frames, while Windows' window
-        // capture sends none while a window does not change (measured), which would freeze the live
-        (Source::Window { .. }, Some(a)) => {
-            format!("ddagrab=output_idx={}:framerate={fps}:offset_x={}:offset_y={}:video_size={}x{}", a.monitor, a.x, a.y, a.w, a.h)
-        }
-        (Source::Screen { monitor }, _) => format!("ddagrab=output_idx={monitor}:framerate={fps}"),
-        (Source::Window { .. }, None) => format!("ddagrab=output_idx=0:framerate={fps}"),
-    };
-    let mut g: Vec<String> = Vec::new();
-    // fps= keeps a steady rate
-    if gpu {
-        // keep the picture's shape: a 21:9 or 16:10 screen gets black bars instead of being squashed
-        g.push(format!(
-            "{capture},hwdownload,format=bgra,fps={fps},format=nv12,hwupload_cuda,scale_cuda={cw}:{ch}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad_cuda={cw}:{ch}:(ow-iw)/2:(oh-ih)/2[base]"
-        ));
+    // the base: a constant-rate black canvas (a tiny frame scaled on the card costs almost nothing)
+    g.push(if gpu {
+        format!("color=c=black:s=64x36:r={fps},format=yuv420p,hwupload_cuda,scale_cuda={cw}:{ch}[base]")
     } else {
-        g.push(format!(
-            "{capture},hwdownload,format=bgra,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
-        ));
-    }
-    let canvas = match camera {
-        Some(i) => {
-            let (camw, x, y) = (even(c.camera.w * cw as f32), (c.camera.x * cw as f32).round() as u32, (c.camera.y * ch as f32).round() as u32);
-            if gpu {
-                g.push(format!("[{i}:v]scale={camw}:-2,format=nv12,hwupload_cuda[cam]"));
-                g.push(format!("[base][cam]overlay_cuda=x={x}:y={y}:eof_action=pass[canvas]"));
-            } else {
-                g.push(format!("[{i}:v]scale={camw}:-2,format=yuv420p[cam]"));
-                g.push(format!("[base][cam]overlay=x={x}:y={y}:eof_action=pass[canvas]"));
-            }
-            "canvas"
-        }
-        None => "base",
-    };
+        format!("color=c=black:s={cw}x{ch}:r={fps},format=yuv420p[base]")
+    });
 
+    let shown: Vec<&Resolved> = layers.iter().filter(|r| r.layer.visible).collect();
+    // one capture per screen (the same screen cannot be captured twice in one ffmpeg), split per layer
+    let mut monitors: Vec<u32> = Vec::new();
+    for r in &shown {
+        if let Input::Monitor { idx, .. } = r.input {
+            if !monitors.contains(&idx) {
+                monitors.push(idx);
+            }
+        }
+    }
+    let mut branch: Vec<(u32, usize)> = monitors.iter().map(|m| (*m, 0)).collect();
+    for m in &monitors {
+        let k = shown.iter().filter(|r| matches!(r.input, Input::Monitor { idx, .. } if idx == *m)).count();
+        let outs: String = (0..k).map(|i| format!("[m{m}_{i}]")).collect();
+        g.push(format!("ddagrab=output_idx={m}:framerate={fps},hwdownload,format=bgra,fps={fps},split={k}{outs}"));
+    }
+
+    let mut last = "base".to_string();
+    for (i, r) in shown.iter().enumerate() {
+        let l = &r.layer;
+        let (bx, by) = ((l.x * cw as f32).round() as i32, (l.y * ch as f32).round() as i32);
+        let (bw, bh) = (even(l.w * cw as f32), even(l.h * ch as f32));
+        // the source as CPU frames: [label] plus filters before the crop
+        let mut chain: Vec<String> = Vec::new();
+        let src = match &r.input {
+            Input::Monitor { idx, region } => {
+                let slot = branch.iter_mut().find(|(m, _)| m == idx).unwrap();
+                let lbl = format!("[m{idx}_{}]", slot.1);
+                slot.1 += 1;
+                if let Some((x, y, w, h)) = region {
+                    chain.push(format!("crop={w}:{h}:{x}:{y}"));
+                }
+                lbl
+            }
+            Input::Camera(dev) => {
+                a.extend(["-f", "dshow", "-rtbufsize", "512M", "-i"].map(String::from));
+                a.push(format!("video={dev}"));
+                next += 1;
+                format!("[{}:v]", next - 1)
+            }
+            Input::File(path) => {
+                a.extend(["-loop", "1", "-framerate", "1", "-i"].map(String::from));
+                a.push(path.clone());
+                next += 1;
+                format!("[{}:v]", next - 1)
+            }
+            Input::Video(path) => {
+                a.extend(["-stream_loop", "-1", "-re", "-i"].map(String::from));
+                a.push(path.clone());
+                next += 1;
+                format!("[{}:v]", next - 1)
+            }
+            Input::Color(hex) => {
+                let hex = hex.trim_start_matches('#');
+                g.push(format!("color=c=0x{hex}:s={bw}x{bh}:r=1[col{i}]"));
+                format!("[col{i}]")
+            }
+        };
+        let cr = l.crop;
+        if cr.l > 0.0 || cr.t > 0.0 || cr.r > 0.0 || cr.b > 0.0 {
+            let (kw, kh) = (num(1.0 - cr.l - cr.r), num(1.0 - cr.t - cr.b));
+            chain.push(format!("crop=iw*{kw}:ih*{kh}:iw*{}:ih*{}", num(cr.l), num(cr.t)));
+        }
+        let see_through = matches!(r.input, Input::File(_)) || l.opacity < 1.0;
+        if l.opacity < 1.0 {
+            chain.push("format=rgba".into());
+            chain.push(format!("colorchannelmixer=aa={}", num(l.opacity)));
+        }
+        // fit inside the layer's box keeping the picture's shape, centred in the box; even sizes only
+        // (an odd size scrambles the colours once overlaid on the card)
+        let fit = |s: &str| format!("{s}={bw}:{bh}:force_original_aspect_ratio=decrease:force_divisible_by=2");
+        if gpu && !see_through {
+            chain.push("format=yuv420p".into());
+            chain.push("hwupload_cuda".into());
+            chain.push(fit("scale_cuda"));
+        } else {
+            // scale_cuda takes no transparency (measured): see-through pictures are sized on the CPU
+            chain.push(fit("scale"));
+            chain.push(if see_through { "format=yuva420p".into() } else { "format=yuv420p".into() });
+            if gpu {
+                chain.push("hwupload_cuda".into());
+            }
+        }
+        g.push(format!("{src}{}[L{i}]", chain.join(",")));
+        let ov = if gpu { "overlay_cuda" } else { "overlay" };
+        let out = format!("c{i}");
+        // a source that ends (a camera unplugged) leaves the picture instead of freezing it
+        g.push(format!("[{last}][L{i}]{ov}=x={bx}+({bw}-w)/2:y={by}+({bh}-h)/2:eof_action=pass[{out}]"));
+        last = out;
+    }
+    let canvas = last;
     // one encode per (shape, size, fps, bitrate); destinations sharing it get copies through tee
     let mut profiles: Vec<(&Destination, Vec<u16>)> = Vec::new();
     if !preview_only {
@@ -127,7 +198,7 @@ pub fn plan(c: &LiveConfig, camera_ok: bool, window: Option<Area>, ports: &[(Str
         g.push(format!("[p{i}]{}[o{i}]", ops.join(",")));
     }
     g.push(if gpu {
-        "[pv]scale_cuda=640:360,hwdownload,format=nv12,fps=10,format=yuvj420p[prev]".into()
+        "[pv]scale_cuda=640:360,hwdownload,format=yuv420p,fps=10,format=yuvj420p[prev]".into()
     } else {
         "[pv]scale=640:360,fps=10,format=yuvj420p[prev]".into()
     });
@@ -168,6 +239,13 @@ pub fn plan(c: &LiveConfig, camera_ok: bool, window: Option<Area>, ports: &[(Str
     Plan { encoder: a, pushers }
 }
 
+/// A share as a short number for a filter ("0.25", "0.8", "0").
+fn num(v: f32) -> String {
+    let s = format!("{:.4}", v.clamp(0.0, 1.0));
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() { "0".into() } else { s.into() }
+}
+
 fn even(v: f32) -> u32 {
     (((v / 2.0).round() as u32) * 2).max(2)
 }
@@ -186,27 +264,18 @@ pub fn pusher(port: u16, url: &str, key: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::config::{default_kbps, Platform};
+    use crate::live::config::{default_kbps, Crop, Layer, LayerKind, Platform};
 
     fn dest(id: &str, height: u32, fps: u32, vertical: bool) -> Destination {
         Destination {
-            id: id.into(),
-            platform: Platform::Youtube,
-            name: id.into(),
-            url: "rtmp://a.rtmp.youtube.com/live2".into(),
-            key: "KEY".into(),
-            enabled: true,
-            vertical,
-            height,
-            fps,
-            kbps: default_kbps(height, fps, vertical),
+            id: id.into(), platform: Platform::Youtube, name: id.into(), url: "rtmp://a.rtmp.youtube.com/live2".into(), key: "KEY".into(),
+            enabled: true, vertical, height, fps, kbps: default_kbps(height, fps, vertical),
         }
     }
 
     fn config(dests: Vec<Destination>) -> LiveConfig {
         let mut c = LiveConfig::default();
         c.canvas.height = 2160;
-        c.camera.device = Some("Cam One".into());
         c.destinations = dests;
         c
     }
@@ -219,10 +288,22 @@ mod tests {
         p.encoder.join(" ")
     }
 
+    fn layer(id: &str, kind: LayerKind, x: f32, y: f32, w: f32, h: f32) -> Layer {
+        Layer::new(id, id, kind, x, y, w, h)
+    }
+
+    fn screen() -> Resolved {
+        Resolved { layer: layer("s", LayerKind::Screen { monitor: 0 }, 0.0, 0.0, 1.0, 1.0), input: Input::Monitor { idx: 0, region: None } }
+    }
+
+    fn camera() -> Resolved {
+        Resolved { layer: layer("c", LayerKind::Camera { device: "Cam One".into() }, 0.7, 0.6, 0.25, 0.25), input: Input::Camera("Cam One".into()) }
+    }
+
     #[test]
     fn one_encode_per_profile() {
         let c = config(vec![dest("a", 1080, 60, false), dest("b", 1080, 60, false), dest("c", 2160, 60, false)]);
-        let p = plan(&c, true, None, &ports(&c), false);
+        let p = plan(&c, &[screen()], &ports(&c), false);
         assert_eq!(p.encoder.iter().filter(|a| *a == "-c:v").count(), 2, "{}", joined(&p));
         let tee = p.encoder.iter().find(|a| a.contains("udp://127.0.0.1:40000")).expect("tee for a");
         assert!(tee.contains("udp://127.0.0.1:40001"), "a and b share one encode: {tee}");
@@ -232,72 +313,104 @@ mod tests {
     #[test]
     fn nvenc_preset_drops_when_several_encodes() {
         let one = config(vec![dest("a", 2160, 60, false)]);
-        assert!(joined(&plan(&one, true, None, &ports(&one), false)).contains("-preset p5"));
+        assert!(joined(&plan(&one, &[screen()], &ports(&one), false)).contains("-preset p5"));
         let two = config(vec![dest("a", 2160, 60, false), dest("b", 1080, 60, false)]);
-        let j = joined(&plan(&two, true, None, &ports(&two), false));
+        let j = joined(&plan(&two, &[screen()], &ports(&two), false));
         assert!(j.contains("-preset p3") && !j.contains("-preset p5"), "{j}");
     }
 
     #[test]
     fn vertical_crops_centre() {
         let c = config(vec![dest("v", 1920, 60, true)]);
-        let j = joined(&plan(&c, true, None, &ports(&c), false));
+        let j = joined(&plan(&c, &[screen()], &ports(&c), false));
         assert!(j.contains("crop=ih*9/16:ih") && j.contains("scale_cuda=1080:1920"), "{j}");
     }
 
     #[test]
-    fn screens_of_other_shapes_are_letterboxed_not_stretched() {
+    fn camera_layer_disappears_instead_of_freezing() {
         let c = config(vec![dest("a", 1080, 60, false)]);
-        let j = joined(&plan(&c, false, None, &ports(&c), false));
-        assert!(j.contains("scale_cuda=3840:2160:force_original_aspect_ratio=decrease") && j.contains("pad_cuda=3840:2160"), "{j}");
-    }
-
-    #[test]
-    fn webcam_optional_graph() {
-        let c = config(vec![dest("a", 1080, 60, false)]);
-        let with = joined(&plan(&c, true, None, &ports(&c), false));
-        assert!(with.contains("video=Cam One") && with.contains("overlay_cuda"), "{with}");
-        assert!(with.contains("eof_action=pass"), "a lost camera disappears instead of freezing: {with}");
-        let without = plan(&c, false, None, &ports(&c), false);
-        let j = joined(&without);
-        assert!(!j.contains("dshow") && !j.contains("overlay"), "{j}");
-        assert!(without.encoder.contains(&"pipe:1".to_string()), "preview still there");
+        let j = joined(&plan(&c, &[screen(), camera()], &ports(&c), false));
+        assert!(j.contains("video=Cam One") && j.contains("overlay_cuda") && j.contains("eof_action=pass"), "{j}");
     }
 
     #[test]
     fn preview_only_has_no_udp_and_no_sound() {
         let c = config(vec![dest("a", 1080, 60, false)]);
-        let p = plan(&c, true, None, &ports(&c), true);
+        let p = plan(&c, &[screen()], &ports(&c), true);
         let j = joined(&p);
         assert!(!j.contains("udp://") && !j.contains("pipe:0") && j.contains("-f mjpeg"), "{j}");
         assert!(p.pushers.is_empty());
     }
 
     #[test]
-    fn window_source_captures_its_area_of_the_screen() {
-        let mut c = config(vec![dest("a", 1080, 60, false)]);
-        c.source = Source::Window { title: "Game: (Beta) [1]".into() };
-        let area = Area { monitor: 1, x: 100, y: 50, w: 800, h: 600 };
-        let j = joined(&plan(&c, false, Some(area), &ports(&c), false));
-        assert!(j.contains("ddagrab=output_idx=1:framerate=60:offset_x=100:offset_y=50:video_size=800x600"), "{j}");
-        assert!(!j.contains("gfxcapture") && !j.contains("Beta"), "{j}");
+    fn one_capture_per_monitor() {
+        // the same screen twice in one ffmpeg fails: one capture, split for each layer
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let win = Resolved { layer: layer("w", LayerKind::Window { title: "Game".into() }, 0.5, 0.0, 0.5, 0.5), input: Input::Monitor { idx: 0, region: Some((100, 50, 800, 600)) } };
+        let j = joined(&plan(&c, &[screen(), win], &ports(&c), false));
+        assert_eq!(j.matches("ddagrab=output_idx=0").count(), 1, "{j}");
+        assert!(j.contains("split=2") && j.contains("crop=800:600:100:50"), "{j}");
     }
 
     #[test]
-    fn window_areas_are_clipped_to_their_screen() {
-        // screen 2 sits right of a 1920 wide screen
-        assert_eq!(clip_area((2000, 100, 2801, 701), (1920, 0, 3840, 1080), 1), Some(Area { monitor: 1, x: 80, y: 100, w: 800, h: 600 }));
-        assert_eq!(clip_area((-10, -10, 1000, 500), (0, 0, 1920, 1080), 0), Some(Area { monitor: 0, x: 0, y: 0, w: 1000, h: 500 }), "off the edge");
-        assert_eq!(clip_area((-32000, -32000, -31840, -31972), (0, 0, 1920, 1080), 0), None, "minimised");
-        assert_eq!(clip_area((10, 10, 40, 40), (0, 0, 1920, 1080), 0), None, "too small");
+    fn layers_stack_in_order() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let logo = Resolved { layer: layer("logo", LayerKind::Image { path: "C:/x/logo.png".into() }, 0.02, 0.02, 0.1, 0.1), input: Input::File("C:/x/logo.png".into()) };
+        let j = joined(&plan(&c, &[screen(), camera(), logo], &ports(&c), false));
+        let order: Vec<usize> = ["[L0]", "[L1]", "[L2]"].iter().map(|l| j.find(&format!("{l}overlay_cuda")).unwrap_or(usize::MAX)).collect();
+        assert!(order[0] < order[1] && order[1] < order[2], "bottom to top: {j}");
+        assert!(j.contains("-loop 1 -framerate 1 -i C:/x/logo.png"), "{j}");
+        // the logo box: 0.02 * 3840 = 77 -> x 77, width 384
+        // scale_cuda takes no transparency (measured): a see-through picture is sized on the CPU, then uploaded
+        assert!(j.contains("scale=384:216:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuva420p,hwupload_cuda"), "{j}");
+        assert!(j.contains("x=77+(384-w)/2"), "{j}");
     }
 
     #[test]
-    fn no_nvenc_uses_x264_on_the_cpu() {
+    fn hidden_layers_are_left_out() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let mut cam = camera();
+        cam.layer.visible = false;
+        let j = joined(&plan(&c, &[screen(), cam], &ports(&c), false));
+        assert!(!j.contains("Cam One") && j.matches("overlay_cuda").count() == 1, "{j}");
+    }
+
+    #[test]
+    fn empty_scene_streams_black() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let p = plan(&c, &[], &ports(&c), false);
+        let j = joined(&p);
+        assert!(j.contains("color=c=black:s=64x36:r=60,format=yuv420p,hwupload_cuda,scale_cuda=3840:2160"), "{j}");
+        assert!(!j.contains("ddagrab") && p.encoder.iter().filter(|a| *a == "-c:v").count() == 1, "{j}");
+    }
+
+    #[test]
+    fn opacity_and_crop_apply() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let mut s = screen();
+        s.layer.opacity = 0.5;
+        s.layer.crop = Crop { l: 0.1, t: 0.0, r: 0.1, b: 0.2 };
+        let j = joined(&plan(&c, &[s], &ports(&c), false));
+        assert!(j.contains("crop=iw*0.8:ih*0.8:iw*0.1:ih*0"), "{j}");
+        assert!(j.contains("colorchannelmixer=aa=0.5") && j.contains("format=yuva420p"), "{j}");
+    }
+
+    #[test]
+    fn colour_and_video_layers() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let box_ = Resolved { layer: layer("b", LayerKind::Color { color: "#ff8800".into() }, 0.0, 0.8, 1.0, 0.2), input: Input::Color("#ff8800".into()) };
+        let vid = Resolved { layer: layer("v", LayerKind::Video { path: "C:/x/loop.mp4".into() }, 0.0, 0.0, 0.3, 0.3), input: Input::Video("C:/x/loop.mp4".into()) };
+        let j = joined(&plan(&c, &[box_, vid], &ports(&c), false));
+        assert!(j.contains("color=c=0xff8800:s=3840x432:r=1"), "{j}");
+        assert!(j.contains("-stream_loop -1 -re -i C:/x/loop.mp4"), "{j}");
+    }
+
+    #[test]
+    fn no_nvenc_uses_x264_and_overlay_on_the_cpu() {
         let mut c = config(vec![dest("a", 1080, 30, false)]);
         c.canvas = crate::live::config::Canvas { height: 1080, fps: 30, encoder: Encoder::X264 };
-        let j = joined(&plan(&c, true, None, &ports(&c), false));
-        assert!(j.contains("libx264") && !j.contains("cuda") && !j.contains("nvenc"), "{j}");
+        let j = joined(&plan(&c, &[screen(), camera()], &ports(&c), false));
+        assert!(j.contains("libx264") && j.contains("overlay=") && !j.contains("cuda") && !j.contains("nvenc"), "{j}");
     }
 
     #[test]
@@ -305,7 +418,7 @@ mod tests {
         let mut off = dest("off", 1440, 60, false);
         off.enabled = false;
         let c = config(vec![dest("a", 1080, 60, false), off]);
-        let p = plan(&c, true, None, &ports(&c), false);
+        let p = plan(&c, &[screen()], &ports(&c), false);
         assert_eq!(p.pushers.len(), 1);
         assert_eq!(p.encoder.iter().filter(|a| *a == "-c:v").count(), 1);
     }
@@ -317,19 +430,31 @@ mod tests {
         assert!(j.contains("overrun_nonfatal=1") && j.contains("-c copy"), "{j}");
         assert!(a.contains(&"rtmp://a.rtmp.youtube.com/live2/KEY".to_string()), "{j}");
     }
+
+    #[test]
+    fn window_areas_are_clipped_to_their_screen() {
+        assert_eq!(clip_area((2000, 100, 2801, 701), (1920, 0, 3840, 1080), 1), Some(Area { monitor: 1, x: 80, y: 100, w: 800, h: 600 }));
+        assert_eq!(clip_area((-10, -10, 1000, 500), (0, 0, 1920, 1080), 0), Some(Area { monitor: 0, x: 0, y: 0, w: 1000, h: 500 }));
+        assert_eq!(clip_area((-32000, -32000, -31840, -31972), (0, 0, 1920, 1080), 0), None);
+        assert_eq!(clip_area((10, 10, 40, 40), (0, 0, 1920, 1080), 0), None);
+    }
 }
 
 #[cfg(test)]
 mod live_check {
     use super::*;
-    use crate::live::config::{default_kbps, Destination, Platform};
+    use crate::live::config::{default_kbps, Destination, Layer, LayerKind, Platform};
 
-    /// Runs the real encoder for 6 s (4K60 canvas, 1080p60 + 2160p60 + vertical, no camera, silence in)
-    /// sending to local UDP ports nobody reads; prints ffmpeg's last lines. Nothing leaves the PC.
+    /// Runs the real encoder for 6 s: 4K60 canvas with screen + a window-sized crop of it + a PNG with
+    /// transparency + a colour bar, sending 2160p60 + 1080p60 + vertical to local UDP ports nobody
+    /// reads; prints ffmpeg's last lines. Nothing leaves the PC.
     #[test]
     #[ignore]
     fn live_graph_runs() {
         use std::io::Write;
+        let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg.exe");
+        let png = std::env::temp_dir().join("bk-live-logo.png");
+        std::process::Command::new(&ff).args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red@0.5:s=400x200,format=rgba", "-frames:v", "1"]).arg(&png).status().unwrap();
         let mut c = LiveConfig::default();
         c.canvas.height = 2160;
         for (i, (h, v)) in [(2160, false), (1080, false), (1920, true)].into_iter().enumerate() {
@@ -338,27 +463,35 @@ mod live_check {
                 enabled: true, vertical: v, height: h, fps: 60, kbps: default_kbps(h, 60, v),
             });
         }
+        let png_s = png.to_string_lossy().into_owned();
+        let layers = vec![
+            Resolved { layer: Layer::new("s", "s", LayerKind::Screen { monitor: 0 }, 0.0, 0.0, 1.0, 1.0), input: Input::Monitor { idx: 0, region: None } },
+            Resolved { layer: Layer::new("w", "w", LayerKind::Window { title: "x".into() }, 0.55, 0.05, 0.4, 0.4), input: Input::Monitor { idx: 0, region: Some((100, 100, 800, 600)) } },
+            Resolved { layer: Layer::new("l", "l", LayerKind::Image { path: png_s.clone() }, 0.02, 0.02, 0.15, 0.1), input: Input::File(png_s) },
+            Resolved { layer: Layer::new("b", "b", LayerKind::Color { color: "#ff8800".into() }, 0.0, 0.9, 1.0, 0.1), input: Input::Color("#ff8800".into()) },
+        ];
         let ports: Vec<(String, u16)> = (0..3).map(|i| (format!("d{i}"), 41000 + i as u16)).collect();
-        let p = plan(&c, false, None, &ports, false);
-        let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg.exe");
+        let p = plan(&c, &layers, &ports, false);
         let mut args = p.encoder.clone();
         let last = args.len() - 1;
-        args[last] = "-".into(); // preview to stdout, discarded
+        args[last] = "-".into();
         let mut child = std::process::Command::new(ff).args(&args).stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let silence = vec![0u8; 48000 * 2 * 4 / 50];
         let t = std::time::Instant::now();
-        while t.elapsed().as_secs() < 6 {
+        let secs: u64 = std::env::var("BK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(6);
+        while t.elapsed().as_secs() < secs {
             if stdin.write_all(&silence).is_err() { break }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         drop(stdin);
-        // the screen never ends, so ffmpeg does not stop at the end of the sound: stop it like the app does
         let _ = child.kill();
         let out = child.wait_with_output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr).replace('\r', "\n");
-        let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        println!("exit {:?}\n{}", out.status.code(), tail[tail.len().saturating_sub(6)..].join("\n"));
+        let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+        let first_errors: Vec<&&str> = lines.iter().filter(|l| !l.contains("Terminating") && !l.contains("Nothing was written") && !l.starts_with("frame=")).take(6).collect();
+        println!("errors: {first_errors:#?}\nlast: {}", lines.last().unwrap_or(&""));
+        assert!(lines.iter().rev().find(|l| l.starts_with("frame=")).is_some_and(|l| !l.starts_with("frame=    0")), "frames were made");
     }
 }

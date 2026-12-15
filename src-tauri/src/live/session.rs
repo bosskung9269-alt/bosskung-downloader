@@ -514,6 +514,23 @@ pub fn pick_window(before: Option<u64>, before_alive: bool, by_title: Option<u64
     }
 }
 
+/// Until scenes are resolved here (next step): the old source + camera as layers.
+fn legacy_layers(cfg: &LiveConfig, camera_ok: bool, area: Option<graph::Area>) -> Vec<graph::Resolved> {
+    use super::config::{Layer, LayerKind};
+    let mut v = Vec::new();
+    let (kind, input) = match (&cfg.source, area) {
+        (Source::Window { title }, Some(a)) => (LayerKind::Window { title: title.clone() }, graph::Input::Monitor { idx: a.monitor, region: Some((a.x as u32, a.y as u32, a.w, a.h)) }),
+        (Source::Screen { monitor }, _) => (LayerKind::Screen { monitor: *monitor }, graph::Input::Monitor { idx: *monitor, region: None }),
+        _ => (LayerKind::Screen { monitor: 0 }, graph::Input::Monitor { idx: 0, region: None }),
+    };
+    v.push(graph::Resolved { layer: Layer::new("src", "src", kind, 0.0, 0.0, 1.0, 1.0), input });
+    if let (Some(dev), true) = (&cfg.camera.device, camera_ok) {
+        let c = &cfg.camera;
+        v.push(graph::Resolved { layer: Layer::new("cam", "cam", LayerKind::Camera { device: dev.clone() }, c.x, c.y, c.w, c.w), input: graph::Input::Camera(dev.clone()) });
+    }
+    v
+}
+
 /// The encoder: runs, and is restarted by EncoderPolicy when it ends by itself.
 fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot) {
     let mut policy = EncoderPolicy::default();
@@ -534,7 +551,7 @@ fn encoder_loop(ctx: Ctx, mut cfg: LiveConfig, preview_only: bool, ports: Vec<(S
             }
             _ => None,
         };
-        let plan = graph::plan(&cfg, camera_ok, area, &ports, preview_only);
+        let plan = graph::plan(&cfg, &legacy_layers(&cfg, camera_ok, area), &ports, preview_only);
         let mut c = Command::new(&ctx.ffmpeg);
         c.args(&plan.encoder).stdout(Stdio::piped()).stderr(Stdio::piped());
         c.stdin(if preview_only { Stdio::null() } else { Stdio::piped() });
@@ -803,7 +820,7 @@ impl Live {
             move |l: Levels| emit("live-levels", serde_json::to_value(l).unwrap()),
         );
         let mut threads = Vec::new();
-        let plan = graph::plan(&c, true, None, &ports, preview_only);
+        let plan = graph::plan(&c, &[], &ports, preview_only);
         {
             let (ctx, c, ports) = (ctx.clone(), c.clone(), ports.clone());
             threads.push(std::thread::spawn(move || encoder_loop(ctx, c, preview_only, ports, slot)));
