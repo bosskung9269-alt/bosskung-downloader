@@ -52,6 +52,49 @@ pub fn find_window(title: &str) -> Option<u64> {
     windows().into_iter().find(|(t, _)| t == title).map(|(_, h)| h)
 }
 
+/// Where a window is: its area on the screen it is mostly on (index as in `monitors()`).
+pub fn window_area(hwnd: u64) -> Option<super::graph::Area> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    // SAFETY: read-only queries on a window handle.
+    unsafe {
+        if IsIconic(hwnd as _) != 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd as _, &mut r) == 0 {
+            return None;
+        }
+        let mon = MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST);
+        let (idx, rect) = monitor_rects().into_iter().enumerate().find(|(_, (m, _))| *m == mon as isize).map(|(i, (_, rc))| (i as u32, rc))?;
+        super::graph::clip_area((r.left, r.top, r.right, r.bottom), rect, idx)
+    }
+}
+
+/// (HMONITOR, desktop rectangle) of each screen, in EnumDisplayMonitors order.
+fn monitor_rects() -> Vec<(isize, (i32, i32, i32, i32))> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: data is the Vec below; r is the monitor rectangle Windows passes.
+        let out = unsafe { &mut *(data as *mut Vec<(isize, (i32, i32, i32, i32))>) };
+        let r = unsafe { *r };
+        out.push((m as isize, (r.left, r.top, r.right, r.bottom)));
+        1
+    }
+    let mut v = Vec::new();
+    // SAFETY: the callback only writes into `v`.
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut v as *mut _ as LPARAM) };
+    v
+}
+
+/// Whether a window handle found earlier still belongs to a window.
+pub fn window_alive(hwnd: u64) -> bool {
+    // SAFETY: IsWindow only checks the handle value.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) != 0 }
+}
+
 fn hidden(c: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     c.creation_flags(0x0800_0000);

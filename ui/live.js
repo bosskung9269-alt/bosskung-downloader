@@ -36,7 +36,7 @@ function clock(secs) {
 function stateText(st) {
   switch (st && st.kind) {
     case 'connecting': return 'กำลังเชื่อมต่อ…';
-    case 'live': return `กำลังไลฟ์ · ${mbps(st.kbps)} Mbps · ${clock(st.secs)}`;
+    case 'live': return `${st.slow ? 'อัปโหลดไม่ทัน' : 'กำลังไลฟ์'} · ${mbps(st.kbps)} Mbps · ${clock(st.secs)}`;
     case 'retrying': return `${st.reason} · ต่อใหม่ใน ${st.in_secs} วิ`;
     case 'failed': return st.reason;
     default: return 'ปิดอยู่';
@@ -44,6 +44,17 @@ function stateText(st) {
 }
 
 const totalKbps = (dests) => dests.filter((d) => d.enabled).reduce((s, d) => s + d.kbps, 0);
+
+// the bar under the destinations while previewing / live
+function statsText(s, total) {
+  const parts = [];
+  if (s.encoderFps) parts.push(`${Math.round(s.encoderFps)} fps`);
+  if (s.dropped) parts.push(`เฟรมหลุด ${s.dropped}`);
+  if (s.gpu != null) parts.push(`การ์ดจอ ${s.gpu}%`);
+  if (s.nvenc != null) parts.push(`ตัวเข้ารหัส ${s.nvenc}%`);
+  parts.push(`รวม ${mbps(total)} Mbps`);
+  return parts.join(' · ');
+}
 
 // A new destination for `platform`; `defaults` = { url, kbps } from the app (live_defaults).
 function newDest(platform, canvas, defaults, existing) {
@@ -59,7 +70,7 @@ function newDest(platform, canvas, defaults, existing) {
   };
 }
 
-const api = { PLATFORMS, HEIGHTS, camRect, mbps, clock, stateText, totalKbps, newDest };
+const api = { PLATFORMS, HEIGHTS, camRect, mbps, clock, stateText, totalKbps, statsText, newDest };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Live = api;
 })(typeof window !== 'undefined' ? window : globalThis);

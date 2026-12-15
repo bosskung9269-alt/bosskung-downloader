@@ -3,15 +3,38 @@
 // (UDP -> RTMP, stream copy). The graph follows the measurements in live/mod.rs.
 use super::config::{Destination, Encoder, LiveConfig, Source};
 
+/// A window's place on its screen (pixels, relative to that screen), for capturing it with ddagrab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub monitor: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// A window rectangle and its screen's rectangle (left, top, right, bottom on the desktop) -> the part
+/// of the window on that screen, even-sized; None when nothing sensible is visible (minimised windows
+/// sit at -32000).
+pub fn clip_area(win: (i32, i32, i32, i32), screen: (i32, i32, i32, i32), monitor: u32) -> Option<Area> {
+    let (l, t) = (win.0.max(screen.0), win.1.max(screen.1));
+    let (r, b) = (win.2.min(screen.2), win.3.min(screen.3));
+    let (w, h) = ((r - l) / 2 * 2, (b - t) / 2 * 2);
+    if w < 64 || h < 64 {
+        return None;
+    }
+    Some(Area { monitor, x: l - screen.0, y: t - screen.1, w: w as u32, h: h as u32 })
+}
+
 pub struct Plan {
     pub encoder: Vec<String>,
     /// (destination id, args)
     pub pushers: Vec<(String, Vec<String>)>,
 }
 
-/// `window_hwnd`: the window to capture when the source is a window (found by title beforehand);
+/// `window`: where the window is when the source is a window (found by title beforehand);
 /// `ports`: the local UDP port of each enabled destination.
-pub fn plan(c: &LiveConfig, camera_ok: bool, window_hwnd: Option<u64>, ports: &[(String, u16)], preview_only: bool) -> Plan {
+pub fn plan(c: &LiveConfig, camera_ok: bool, window: Option<Area>, ports: &[(String, u16)], preview_only: bool) -> Plan {
     let gpu = c.canvas.encoder == Encoder::Nvenc;
     let (ch, fps) = (c.canvas.height, c.canvas.fps);
     let cw = even(ch as f32 * 16.0 / 9.0);
@@ -36,18 +59,22 @@ pub fn plan(c: &LiveConfig, camera_ok: bool, window_hwnd: Option<u64>, ports: &[
     };
 
     // the picture: capture at its own size, then the canvas on the card (or on the CPU without NVENC)
-    let capture = match (&c.source, window_hwnd) {
-        // a window goes through Windows Graphics Capture at a fixed 1080p, letterboxed by the card
-        (Source::Window { .. }, Some(h)) => {
-            format!("gfxcapture=hwnd={h}:max_framerate={fps}:width=1920:height=1080:resize_mode=scale_aspect")
+    let capture = match (&c.source, window) {
+        // a window = its area of the screen: screen capture always sends frames, while Windows' window
+        // capture sends none while a window does not change (measured), which would freeze the live
+        (Source::Window { .. }, Some(a)) => {
+            format!("ddagrab=output_idx={}:framerate={fps}:offset_x={}:offset_y={}:video_size={}x{}", a.monitor, a.x, a.y, a.w, a.h)
         }
         (Source::Screen { monitor }, _) => format!("ddagrab=output_idx={monitor}:framerate={fps}"),
         (Source::Window { .. }, None) => format!("ddagrab=output_idx=0:framerate={fps}"),
     };
     let mut g: Vec<String> = Vec::new();
-    // fps= keeps a steady rate: a window only sends frames when it changes
+    // fps= keeps a steady rate
     if gpu {
-        g.push(format!("{capture},hwdownload,format=bgra,fps={fps},format=nv12,hwupload_cuda,scale_cuda={cw}:{ch}[base]"));
+        // keep the picture's shape: a 21:9 or 16:10 screen gets black bars instead of being squashed
+        g.push(format!(
+            "{capture},hwdownload,format=bgra,fps={fps},format=nv12,hwupload_cuda,scale_cuda={cw}:{ch}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad_cuda={cw}:{ch}:(ow-iw)/2:(oh-ih)/2[base]"
+        ));
     } else {
         g.push(format!(
             "{capture},hwdownload,format=bgra,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
@@ -58,10 +85,10 @@ pub fn plan(c: &LiveConfig, camera_ok: bool, window_hwnd: Option<u64>, ports: &[
             let (camw, x, y) = (even(c.camera.w * cw as f32), (c.camera.x * cw as f32).round() as u32, (c.camera.y * ch as f32).round() as u32);
             if gpu {
                 g.push(format!("[{i}:v]scale={camw}:-2,format=nv12,hwupload_cuda[cam]"));
-                g.push(format!("[base][cam]overlay_cuda=x={x}:y={y}[canvas]"));
+                g.push(format!("[base][cam]overlay_cuda=x={x}:y={y}:eof_action=pass[canvas]"));
             } else {
                 g.push(format!("[{i}:v]scale={camw}:-2,format=yuv420p[cam]"));
-                g.push(format!("[base][cam]overlay=x={x}:y={y}[canvas]"));
+                g.push(format!("[base][cam]overlay=x={x}:y={y}:eof_action=pass[canvas]"));
             }
             "canvas"
         }
@@ -219,10 +246,18 @@ mod tests {
     }
 
     #[test]
+    fn screens_of_other_shapes_are_letterboxed_not_stretched() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let j = joined(&plan(&c, false, None, &ports(&c), false));
+        assert!(j.contains("scale_cuda=3840:2160:force_original_aspect_ratio=decrease") && j.contains("pad_cuda=3840:2160"), "{j}");
+    }
+
+    #[test]
     fn webcam_optional_graph() {
         let c = config(vec![dest("a", 1080, 60, false)]);
         let with = joined(&plan(&c, true, None, &ports(&c), false));
         assert!(with.contains("video=Cam One") && with.contains("overlay_cuda"), "{with}");
+        assert!(with.contains("eof_action=pass"), "a lost camera disappears instead of freezing: {with}");
         let without = plan(&c, false, None, &ports(&c), false);
         let j = joined(&without);
         assert!(!j.contains("dshow") && !j.contains("overlay"), "{j}");
@@ -239,11 +274,22 @@ mod tests {
     }
 
     #[test]
-    fn window_source_uses_its_handle() {
+    fn window_source_captures_its_area_of_the_screen() {
         let mut c = config(vec![dest("a", 1080, 60, false)]);
         c.source = Source::Window { title: "Game: (Beta) [1]".into() };
-        let j = joined(&plan(&c, false, Some(123456), &ports(&c), false));
-        assert!(j.contains("gfxcapture=hwnd=123456") && !j.contains("Beta"), "{j}");
+        let area = Area { monitor: 1, x: 100, y: 50, w: 800, h: 600 };
+        let j = joined(&plan(&c, false, Some(area), &ports(&c), false));
+        assert!(j.contains("ddagrab=output_idx=1:framerate=60:offset_x=100:offset_y=50:video_size=800x600"), "{j}");
+        assert!(!j.contains("gfxcapture") && !j.contains("Beta"), "{j}");
+    }
+
+    #[test]
+    fn window_areas_are_clipped_to_their_screen() {
+        // screen 2 sits right of a 1920 wide screen
+        assert_eq!(clip_area((2000, 100, 2801, 701), (1920, 0, 3840, 1080), 1), Some(Area { monitor: 1, x: 80, y: 100, w: 800, h: 600 }));
+        assert_eq!(clip_area((-10, -10, 1000, 500), (0, 0, 1920, 1080), 0), Some(Area { monitor: 0, x: 0, y: 0, w: 1000, h: 500 }), "off the edge");
+        assert_eq!(clip_area((-32000, -32000, -31840, -31972), (0, 0, 1920, 1080), 0), None, "minimised");
+        assert_eq!(clip_area((10, 10, 40, 40), (0, 0, 1920, 1080), 0), None, "too small");
     }
 
     #[test]

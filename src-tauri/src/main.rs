@@ -628,7 +628,7 @@ fn main() {
             let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
             let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
-            let live = live::session::Live::new(app.handle().clone(), tools.read().unwrap().clone());
+            let live = live::session::Live::new(app.handle().clone(), tools.clone());
             app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), live, fonts, pasted: Default::default() });
             Ok(())
         })

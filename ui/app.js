@@ -3058,6 +3058,7 @@ function liveRender() {
   seg('liveSrcKind', c.source.kind);
   $('liveMonitor').classList.toggle('hidden', c.source.kind !== 'screen');
   $('liveWindow').classList.toggle('hidden', c.source.kind !== 'window');
+  $('liveSrcNote').classList.toggle('hidden', c.source.kind !== 'window');
   seg('liveHeight', c.canvas.height); seg('liveFps', c.canvas.fps); seg('liveEnc', c.canvas.encoder);
   const nv = live.dev ? live.dev.nvenc : true;
   $('liveEnc').querySelector('[data-v=nvenc]').disabled = !nv;
@@ -3187,7 +3188,7 @@ function liveStates(s) {
     const el = $('liveDests').querySelector(`.live-dest[data-id="${CSS.escape(d.id)}"] .d-state`);
     if (!el) return;
     el.textContent = Live.stateText(d.state);
-    el.className = 'd-state ' + ({ live: 'live', failed: 'bad', retrying: 'wait', connecting: 'wait' }[d.state.kind] || 'muted');
+    el.className = 'd-state ' + (d.state.slow ? 'wait' : { live: 'live', failed: 'bad', retrying: 'wait', connecting: 'wait' }[d.state.kind] || 'muted');
   });
   if (!s.running && !s.preview) $('liveDests').querySelectorAll('.d-state').forEach((el) => { el.textContent = ''; el.className = 'd-state muted'; });
 }
@@ -3198,7 +3199,7 @@ listen('live-state', (e) => {
   const wasRunning = live.running;
   live.running = s.running; live.preview = s.preview;
   if (s.running || s.preview) {
-    $('liveStats').textContent = `${s.encoderFps ? s.encoderFps.toFixed(0) + ' fps' : ''}${s.dropped ? ` · เฟรมหลุด ${s.dropped}` : ''} · รวม ${Live.mbps(Live.totalKbps(live.cfg.destinations))} Mbps`;
+    $('liveStats').textContent = Live.statsText(s, Live.totalKbps(live.cfg.destinations));
   } else {
     liveWarn(null);
     $('livePrev').classList.add('hidden'); $('liveIdle').classList.remove('hidden');

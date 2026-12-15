@@ -15,6 +15,7 @@ test('stateText says each state in Thai', () => {
   assert.strictEqual(L.stateText({ kind: 'live', kbps: 8950, secs: 724 }), 'กำลังไลฟ์ · 9.0 Mbps · 12:04');
   assert.strictEqual(L.stateText({ kind: 'live', kbps: 6000, secs: 3725 }), 'กำลังไลฟ์ · 6.0 Mbps · 1:02:05');
   assert.strictEqual(L.stateText({ kind: 'retrying', in_secs: 4, reason: 'เน็ตหลุด' }), 'เน็ตหลุด · ต่อใหม่ใน 4 วิ');
+  assert.strictEqual(L.stateText({ kind: 'live', kbps: 2400, secs: 65, slow: true }), 'อัปโหลดไม่ทัน · 2.4 Mbps · 1:05');
   assert.strictEqual(L.stateText({ kind: 'failed', reason: 'stream key ไม่ถูก' }), 'stream key ไม่ถูก');
 });
 
@@ -38,4 +39,9 @@ test('newDest fits the platform: TikTok vertical, Facebook at most 1080p, YouTub
 test('mbps shows one decimal', () => {
   assert.strictEqual(L.mbps(35000), '35.0');
   assert.strictEqual(L.mbps(6500), '6.5');
+});
+
+test('statsText shows fps, drops and the card load', () => {
+  assert.strictEqual(L.statsText({ encoderFps: 59.6, dropped: 0, gpu: 28, nvenc: 57 }, 15000), '60 fps · การ์ดจอ 28% · ตัวเข้ารหัส 57% · รวม 15.0 Mbps');
+  assert.strictEqual(L.statsText({ encoderFps: 52, dropped: 7, gpu: null, nvenc: null }, 9000), '52 fps · เฟรมหลุด 7 · รวม 9.0 Mbps');
 });
