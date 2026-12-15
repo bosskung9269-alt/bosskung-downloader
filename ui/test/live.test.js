@@ -1,0 +1,41 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const L = require('../live.js');
+
+test('camRect keeps the camera inside the picture and between 10% and 60% wide', () => {
+  assert.deepStrictEqual(L.camRect({ left: -50, top: 900, width: 5000 }, { width: 640, height: 360 }), { x: 0, y: 0.4, w: 0.6 });
+  assert.deepStrictEqual(L.camRect({ left: 320, top: 180, width: 10 }, { width: 640, height: 360 }), { x: 0.5, y: 0.5, w: 0.1 });
+  const r = L.camRect({ left: 64, top: 36, width: 160 }, { width: 640, height: 360 });
+  assert.deepStrictEqual(r, { x: 0.1, y: 0.1, w: 0.25 });
+});
+
+test('stateText says each state in Thai', () => {
+  assert.strictEqual(L.stateText({ kind: 'off' }), 'ปิดอยู่');
+  assert.strictEqual(L.stateText({ kind: 'connecting' }), 'กำลังเชื่อมต่อ…');
+  assert.strictEqual(L.stateText({ kind: 'live', kbps: 8950, secs: 724 }), 'กำลังไลฟ์ · 9.0 Mbps · 12:04');
+  assert.strictEqual(L.stateText({ kind: 'live', kbps: 6000, secs: 3725 }), 'กำลังไลฟ์ · 6.0 Mbps · 1:02:05');
+  assert.strictEqual(L.stateText({ kind: 'retrying', in_secs: 4, reason: 'เน็ตหลุด' }), 'เน็ตหลุด · ต่อใหม่ใน 4 วิ');
+  assert.strictEqual(L.stateText({ kind: 'failed', reason: 'stream key ไม่ถูก' }), 'stream key ไม่ถูก');
+});
+
+test('totalKbps counts enabled destinations only', () => {
+  assert.strictEqual(L.totalKbps([{ enabled: true, kbps: 9000 }, { enabled: false, kbps: 35000 }, { enabled: true, kbps: 6000 }]), 15000);
+  assert.strictEqual(L.totalKbps([]), 0);
+});
+
+test('newDest fits the platform: TikTok vertical, Facebook at most 1080p, YouTube up to the canvas', () => {
+  const canvas = { height: 2160, fps: 60 };
+  const t = L.newDest('tiktok', canvas, { url: '', kbps: 6000 }, []);
+  assert.deepStrictEqual([t.vertical, t.height, t.fps, t.kbps, t.name, t.enabled], [true, 1920, 60, 6000, 'TikTok', true]);
+  assert.strictEqual(L.newDest('facebook', canvas, { url: 'rtmps://f/', kbps: 9000 }, []).height, 1080);
+  const y = L.newDest('youtube', canvas, { url: 'rtmp://y', kbps: 35000 }, []);
+  assert.deepStrictEqual([y.vertical, y.height, y.url, y.key], [false, 2160, 'rtmp://y', '']);
+  const ids = new Set([y.id]);
+  assert.ok(!ids.has(L.newDest('youtube', canvas, { url: '', kbps: 1 }, [y]).id), 'ids are unique');
+  assert.strictEqual(L.newDest('youtube', canvas, { url: '', kbps: 1 }, [y]).name, 'YouTube 2', 'second of a platform is numbered');
+});
+
+test('mbps shows one decimal', () => {
+  assert.strictEqual(L.mbps(35000), '35.0');
+  assert.strictEqual(L.mbps(6500), '6.5');
+});

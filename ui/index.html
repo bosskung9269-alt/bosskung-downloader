@@ -52,7 +52,8 @@
     <button class="tab" data-page="bg" role="tab" title="ตัดพื้นหลัง"><span class="t-ico">✂️</span><span class="t-name">ตัดพื้นหลัง</span></button>
     <button class="tab" data-page="up" role="tab" title="ขยายรูปให้ชัดด้วย AI"><span class="t-ico">🔍</span><span class="t-name">ขยายรูป</span></button>
     <button class="tab" data-page="ip" role="tab" title="ลบสิ่งของ / ลายน้ำ ออกจากรูปด้วย AI"><span class="t-ico">🧽</span><span class="t-name">ลบสิ่งของ</span></button>
-    <button class="tab" data-page="sub" role="tab" title="ซับไตเติ้ลอัตโนมัติ: ถอดเสียงคลิปเป็นซับ"><span class="t-ico">💬</span><span class="t-name">ซับอัตโนมัติ</span><span class="t-new">ใหม่</span></button>
+    <button class="tab" data-page="sub" role="tab" title="ซับไตเติ้ลอัตโนมัติ: ถอดเสียงคลิปเป็นซับ"><span class="t-ico">💬</span><span class="t-name">ซับอัตโนมัติ</span></button>
+    <button class="tab" data-page="live" role="tab" title="ไลฟ์สตรีมไปหลายช่องพร้อมกัน"><span class="t-ico">📡</span><span class="t-name">ไลฟ์</span><span class="t-new">ใหม่</span></button>
     <div class="side-gap"></div>
     <button id="sideHistory" class="side-item" title="ประวัติการโหลด"><span class="t-ico">🕘</span><span class="t-name">ประวัติ</span></button>
     <button id="sideSettings" class="side-item" title="ตั้งค่า"><span class="t-ico">⚙️</span><span class="t-name">ตั้งค่า</span></button>
@@ -469,6 +470,94 @@
   </div>
   </div>
 
+  <main id="pageLive" class="hidden">
+    <section class="card live-top">
+      <div class="live-left">
+        <div class="live-screen" id="liveScreen">
+          <img id="livePrev" alt="" class="hidden">
+          <div id="liveCam" class="live-cam hidden" title="ลากเพื่อย้ายกล้อง · ลากมุมขวาล่างเพื่อย่อ/ขยาย"><span>📷 กล้อง</span><i class="live-cam-size"></i></div>
+          <div id="liveIdle" class="live-idle"><b>ภาพตัวอย่าง</b><span class="muted">กด 👁 ดูภาพตัวอย่าง เพื่อจัดตำแหน่งกล้องก่อนไลฟ์</span></div>
+          <span id="liveOnAir" class="live-onair hidden">● LIVE</span>
+        </div>
+        <div class="live-row">
+          <div class="up-seg" id="liveSrcKind"><button data-v="screen">🖥 ทั้งจอ</button><button data-v="window">🪟 หน้าต่าง</button></div>
+          <select id="liveMonitor"></select>
+          <select id="liveWindow" class="hidden"></select>
+          <button id="liveRescan" class="ghost small" title="หาจอ หน้าต่าง กล้อง ไมค์ใหม่">↻</button>
+        </div>
+        <div class="live-row">
+          <span class="up-k">กล้อง</span>
+          <select id="liveCamera"></select>
+          <span class="ip-gap"></span>
+          <button id="livePreviewBtn" class="ghost small">👁 ดูภาพตัวอย่าง</button>
+        </div>
+      </div>
+      <div class="live-right">
+        <h3>🔊 เสียง</h3>
+        <div class="live-row"><span class="up-k">ไมค์</span><select id="liveMic"></select></div>
+        <div class="live-meter-row">
+          <button id="liveMicMute" class="ghost small live-mute" title="ปิด/เปิดไมค์">🎙</button>
+          <div class="live-meter"><div id="liveMicLvl"></div></div>
+          <input id="liveMicVol" type="range" min="0" max="200" step="5" title="ความดังไมค์">
+        </div>
+        <div class="live-meter-row">
+          <button id="liveDeskMute" class="ghost small live-mute" title="ปิด/เปิดเสียงในเครื่อง">🔊</button>
+          <div class="live-meter"><div id="liveDeskLvl"></div></div>
+          <input id="liveDeskVol" type="range" min="0" max="200" step="5" title="ความดังเสียงในเครื่อง">
+        </div>
+        <h3>⚙ ตั้งค่าไลฟ์</h3>
+        <div class="live-row"><span class="up-k">ภาพหลัก</span><div class="up-seg" id="liveHeight"><button data-v="720">720p</button><button data-v="1080">1080p</button><button data-v="1440">1440p</button><button data-v="2160">4K</button></div></div>
+        <div class="live-row"><span class="up-k">เฟรมเรต</span><div class="up-seg" id="liveFps"><button data-v="30">30</button><button data-v="60">60</button></div></div>
+        <div class="live-row"><span class="up-k">เข้ารหัสด้วย</span><div class="up-seg" id="liveEnc"><button data-v="nvenc">การ์ดจอ (NVENC)</button><button data-v="x264">CPU (x264)</button></div></div>
+        <p id="liveEncNote" class="muted live-small"></p>
+      </div>
+    </section>
+    <section class="card">
+      <div class="live-row live-dest-head">
+        <h3>📤 ปลายทาง</h3>
+        <span class="ip-gap"></span>
+        <span class="up-k">เพิ่ม</span>
+        <button class="ghost small" data-add="youtube">▶ YouTube</button>
+        <button class="ghost small" data-add="facebook">f Facebook</button>
+        <button class="ghost small" data-add="tiktok">♪ TikTok</button>
+        <button class="ghost small" data-add="custom">⇪ RTMP อื่น ๆ</button>
+      </div>
+      <div id="liveDests" class="live-dests"></div>
+      <div id="liveWarn" class="live-warn hidden"></div>
+    </section>
+    <section class="card live-bar">
+      <button id="liveNet" class="ghost small">📶 ทดสอบเน็ต</button>
+      <span id="liveNetText" class="muted live-small"></span>
+      <span class="ip-gap"></span>
+      <span id="liveStats" class="muted live-small"></span>
+      <button id="liveGo" class="primary live-go">🔴 เริ่มไลฟ์</button>
+    </section>
+    <p id="liveNote" class="live-note hidden"></p>
+  </main>
+
+  <template id="liveDestTpl">
+    <div class="live-dest">
+      <label class="live-on" title="เปิด/ปิดช่องนี้"><input type="checkbox" class="d-on"></label>
+      <span class="d-icon"></span>
+      <div class="d-main">
+        <div class="d-line">
+          <input class="d-name" spellcheck="false" placeholder="ชื่อช่อง">
+          <input class="d-url" spellcheck="false" placeholder="server URL (rtmp:// หรือ rtmps://)">
+        </div>
+        <div class="d-line">
+          <input class="d-key" type="password" spellcheck="false" autocomplete="off" placeholder="stream key">
+          <button class="ghost small d-reveal" title="แสดง/ซ่อน key">👁</button>
+          <div class="up-seg d-shape"><button data-v="h">16:9</button><button data-v="v">9:16</button></div>
+          <select class="d-height"></select>
+          <select class="d-fps"><option value="30">30</option><option value="60">60</option></select>
+          <label class="d-kbps-l"><input class="d-kbps" type="number" min="0.5" max="80" step="0.5"> Mbps</label>
+        </div>
+        <div class="d-line"><span class="d-state muted"></span><span class="d-hint muted"></span></div>
+      </div>
+      <button class="ghost small danger d-del" title="ลบช่องนี้">✕</button>
+    </div>
+  </template>
+
   <template id="upTpl">
     <div class="bg-card up-card">
       <div class="bg-view">
@@ -730,6 +819,7 @@
   </div>
 
   <script src="subs.js"></script>
+  <script src="live.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
