@@ -23,3 +23,4 @@ pub mod audio;
 pub mod devices;
 pub mod session;
 pub mod net;
+pub mod text;
