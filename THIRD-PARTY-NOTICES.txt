@@ -76,7 +76,7 @@ LaMa (big-lama) - object / watermark removal for "ลบสิ่งของ" (
   Full license text: https://www.apache.org/licenses/LICENSE-2.0
   Downloaded on first use of "ลบสิ่งของ".
 
-whisper.cpp v1.9.6 - speech recognition for "ซับอัตโนมัติ" (models\whisper-cli-vk.exe)
+whisper.cpp v1.9.6 - speech recognition for "ซับอัตโนมัติ" and "ซับสด" (models\whisper-cli-vk.exe, models\whisper-server-vk.exe)
   https://github.com/ggml-org/whisper.cpp
   License: MIT. Copyright (c) 2023-2026 The ggml authors.
   Built by BossKung Downloader with the Vulkan backend and the C runtime linked in, unchanged

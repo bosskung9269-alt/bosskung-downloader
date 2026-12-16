@@ -23,6 +23,7 @@
 | `ui/subs.js` | ซับ: รวมชิ้นข้อความเป็นคำไทย, จัดบรรทัด, แก้ไข, SRT, สไตล์ → ASS (คาราโอเกะ / คำเด้ง / Text hook) (พอร์ตจาก CutKit, เทสต์ `node --test ui/test/`) |
 | `ui/fonts/` | ฟอนต์ Kanit / Prompt (OFL) สำหรับซับที่ฝังลงวิดีโอ |
 | `src-tauri/src/live/` | ไลฟ์: ค่าตั้ง + stream key เข้ารหัส DPAPI (`config.rs`), คำสั่ง ffmpeg ตัวหลัก/ตัวส่งต่อ (`graph.rs`), เสียงไมค์ + ในเครื่อง WASAPI (`audio.rs`), รายการอุปกรณ์ (`devices.rs`), เซสชันพรีวิว/ไลฟ์ ต่อใหม่แยกช่อง (`session.rs`), ทดสอบเน็ต (`net.rs`) |
+| `src-tauri/src/live/livesub.rs` | ซับสด: whisper-server ค้างโมเดล ตัดเสียงไมค์ตามจังหวะหยุด ถอดทีละชิ้น จัดบรรทัดไทย วาดด้วย libass ส่งภาพให้ตัวเข้ารหัสทาง localhost และเขียน .srt ตอนจบไลฟ์ |
 | `ui/live.js` | ไลฟ์: ตัวช่วยของหน้าแท็บ (แพลตฟอร์ม กล่องกล้อง ข้อความสถานะ) เทสต์ `node --test ui/test/live.test.js` |
 | `src-tauri/src/main.rs` | คำสั่งที่หน้าจอเรียกใช้ |
 | `ui/` | หน้าจอ (เปิด `ui/index.html` ผ่านเว็บเซิร์ฟเวอร์ได้เลย จะใช้ข้อมูลตัวอย่างแทน) |
