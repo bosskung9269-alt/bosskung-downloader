@@ -1355,8 +1355,13 @@ mod tests {
         assert!(inside);
     }
 
+    /// Tests that start a real preview (screen capture + sound) run one at a time: two at once capture
+    /// the same screen and can be slow enough to miss their waits.
+    static REAL_FFMPEG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn ffmpeg_installed_after_start_is_used() {
+        let _one = REAL_FFMPEG.lock().unwrap_or_else(|e| e.into_inner());
         let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin");
         let tools = Arc::new(std::sync::RwLock::new(Tools { ytdlp: bin.join("yt-dlp.exe"), ffmpeg_dir: None, deno: None, fpcalc: None }));
         let live = Live::with_emit(tools.clone(), Arc::new(|_: &str, _: serde_json::Value| {}));
@@ -1368,6 +1373,7 @@ mod tests {
 
     #[test]
     fn apply_restarts_only_the_encoder() {
+        let _one = REAL_FFMPEG.lock().unwrap_or_else(|e| e.into_inner());
         let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin");
         let tools = Arc::new(std::sync::RwLock::new(Tools { ytdlp: bin.join("yt-dlp.exe"), ffmpeg_dir: Some(bin), deno: None, fpcalc: None }));
         let live = Live::with_emit(tools, Arc::new(|_: &str, _: serde_json::Value| {}));
@@ -1376,7 +1382,7 @@ mod tests {
         assert!(live.apply(&c).is_err(), "nothing running yet");
         live.preview(c.clone()).unwrap();
         let pid = || live.run.lock().unwrap().as_ref().and_then(|r| *r.onair.pid.lock().unwrap());
-        let wait = |f: &dyn Fn() -> bool| { for _ in 0..50 { if f() { return true } std::thread::sleep(Duration::from_millis(100)); } false };
+        let wait = |f: &dyn Fn() -> bool| { for _ in 0..150 { if f() { return true } std::thread::sleep(Duration::from_millis(100)); } false };
         assert!(wait(&|| pid().is_some()), "encoder started");
         let first = pid().unwrap();
         c.scenes[0].layers.push(super::super::config::Layer::new("x", "กล่อง", super::super::config::LayerKind::Color { color: "#ff0000".into() }, 0.0, 0.0, 0.2, 0.2));
