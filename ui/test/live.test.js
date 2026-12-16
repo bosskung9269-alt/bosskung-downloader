@@ -45,3 +45,69 @@ test('statsText shows fps, drops and the card load', () => {
   assert.strictEqual(L.statsText({ encoderFps: 59.6, dropped: 0, gpu: 28, nvenc: 57 }, 15000), '60 fps · การ์ดจอ 28% · ตัวเข้ารหัส 57% · รวม 15.0 Mbps');
   assert.strictEqual(L.statsText({ encoderFps: 52, dropped: 7, gpu: null, nvenc: null }, 9000), '52 fps · เฟรมหลุด 7 · รวม 9.0 Mbps');
 });
+
+// ---- scenes and layers ----
+const sceneOf = (...layers) => ({ id: 's1', name: 'ฉากหลัก', layers });
+
+test('addLayer puts the new layer on top with defaults for its kind', () => {
+  const s = sceneOf({ id: 'layer-1', name: 'จอ 1', kind: 'screen', monitor: 0, visible: true, locked: false, x: 0, y: 0, w: 1, h: 1, crop: { l: 0, t: 0, r: 0, b: 0 }, opacity: 1 });
+  const cam = L.addLayer(s, 'camera', { device: 'Cam' });
+  assert.strictEqual(s.layers[s.layers.length - 1], cam, 'on top');
+  assert.deepStrictEqual([cam.kind, cam.device, cam.name, cam.visible, cam.opacity], ['camera', 'Cam', 'กล้อง', true, 1]);
+  assert.ok(cam.x + cam.w <= 1 && cam.y + cam.h <= 1, 'inside the picture');
+  const t = L.addLayer(s, 'text', {});
+  assert.deepStrictEqual([t.kind, t.text, t.font, t.color], ['text', 'ข้อความ', 'Kanit', '#ffffff']);
+  const ids = s.layers.map((l) => l.id);
+  assert.strictEqual(new Set(ids).size, ids.length, 'ids are unique');
+  assert.strictEqual(L.addLayer(s, 'image', { path: 'C:\\pics\\logo.png' }).name, 'logo.png');
+  assert.strictEqual(L.addLayer(s, 'color', {}).color, '#000000');
+});
+
+test('moveLayer goes up (toward the top) and down, and stops at the ends', () => {
+  const s = sceneOf({ id: 'a' }, { id: 'b' }, { id: 'c' });
+  L.moveLayer(s, 'a', +1);
+  assert.deepStrictEqual(s.layers.map((l) => l.id), ['b', 'a', 'c']);
+  L.moveLayer(s, 'c', +1);
+  assert.deepStrictEqual(s.layers.map((l) => l.id), ['b', 'a', 'c'], 'already on top');
+  L.moveLayer(s, 'b', -1);
+  assert.deepStrictEqual(s.layers.map((l) => l.id), ['b', 'a', 'c'], 'already at the bottom');
+});
+
+test('reorder drops a layer at a place in the list shown top first', () => {
+  // shown top first: c, b, a; drag "a" (shown last) to the top
+  const s = sceneOf({ id: 'a' }, { id: 'b' }, { id: 'c' });
+  L.reorder(s, 'a', 0);
+  assert.deepStrictEqual(s.layers.map((l) => l.id), ['b', 'c', 'a']);
+  L.reorder(s, 'a', 2);
+  assert.deepStrictEqual(s.layers.map((l) => l.id), ['a', 'b', 'c']);
+});
+
+test('layer boxes and preview pixels convert both ways and stay inside', () => {
+  const box = { width: 640, height: 360 };
+  assert.deepStrictEqual(L.layerToBox({ x: 0.5, y: 0.25, w: 0.25, h: 0.5 }, box), { left: 320, top: 90, width: 160, height: 180 });
+  assert.deepStrictEqual(L.boxToLayer({ left: -20, top: 300, width: 160, height: 180 }, box), { x: 0, y: 0.5, w: 0.25, h: 0.5 });
+  assert.deepStrictEqual(L.boxToLayer({ left: 0, top: 0, width: 2, height: 2 }, box), { x: 0, y: 0, w: 0.02, h: 0.02 }, 'not smaller than 2%');
+});
+
+test('onAirDiffers tells when edits are not on air yet', () => {
+  const a = { activeScene: 's1', scenes: [sceneOf({ id: 'a', x: 0 })] };
+  const b = JSON.parse(JSON.stringify(a));
+  assert.strictEqual(L.onAirDiffers(a, b), false);
+  b.scenes[0].layers[0].x = 0.1;
+  assert.strictEqual(L.onAirDiffers(a, b), true);
+  const c = JSON.parse(JSON.stringify(a)); c.activeScene = 's2';
+  assert.strictEqual(L.onAirDiffers(a, c), true);
+  // only the scene on air counts: another scene added or edited does not change the picture
+  const d = JSON.parse(JSON.stringify(a)); d.scenes.push(sceneOf({ id: 'z' })); d.scenes[1].id = 's9';
+  assert.strictEqual(L.onAirDiffers(a, d), false);
+});
+
+test('newScene copies the scene it starts from, with new ids', () => {
+  const cfg = { scenes: [sceneOf({ id: 'layer-1', kind: 'screen' })], activeScene: 's1' };
+  const s = L.newScene(cfg, 'เล่นเกม', cfg.scenes[0]);
+  assert.strictEqual(cfg.scenes.length, 2);
+  assert.notStrictEqual(s.id, 's1');
+  assert.strictEqual(s.layers.length, 1);
+  assert.notStrictEqual(s.layers[0], cfg.scenes[0].layers[0], 'a copy, not the same layer');
+  assert.strictEqual(L.newScene(cfg, 'ว่าง').layers.length, 0);
+});

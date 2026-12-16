@@ -38,6 +38,63 @@ pub struct Camera {
     pub w: f32,
 }
 
+/// What a layer shows.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LayerKind {
+    Screen { monitor: u32 },
+    Window { title: String },
+    Camera { device: String },
+    Image { path: String },
+    Video { path: String },
+    /// size: % of the canvas height; colours "#rrggbb"; border: % of the font size
+    Text { text: String, font: String, size: f32, color: String, outline: String, border: f32 },
+    Color { color: String },
+}
+
+/// Edges cut off the source, as shares (0..1) of its width / height.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+pub struct Crop {
+    pub l: f32,
+    pub t: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
+/// One layer of a scene; x, y, w, h are shares (0..1) of the canvas.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Layer {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: LayerKind,
+    pub visible: bool,
+    pub locked: bool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub crop: Crop,
+    pub opacity: f32,
+}
+
+impl Layer {
+    pub fn new(id: &str, name: &str, kind: LayerKind, x: f32, y: f32, w: f32, h: f32) -> Layer {
+        Layer { id: id.into(), name: name.into(), kind, visible: true, locked: false, x, y, w, h, crop: Crop::default(), opacity: 1.0 }
+    }
+}
+
+/// Layers bottom to top.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    pub layers: Vec<Layer>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
@@ -67,8 +124,13 @@ pub struct Destination {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LiveConfig {
+    /// old settings (before scenes): read once and moved into the first scene by `migrate`
+    #[serde(skip_serializing)]
     pub source: Source,
+    #[serde(skip_serializing)]
     pub camera: Camera,
+    pub scenes: Vec<Scene>,
+    pub active_scene: String,
     pub canvas: Canvas,
     pub mic: Option<String>,
     pub mic_volume: f32,
@@ -81,6 +143,8 @@ impl Default for LiveConfig {
         LiveConfig {
             source: Source::Screen { monitor: 0 },
             camera: Camera { device: None, x: 0.72, y: 0.68, w: 0.25 },
+            scenes: Vec::new(),
+            active_scene: String::new(),
             canvas: Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc },
             mic: None,
             mic_volume: 1.0,
@@ -88,6 +152,41 @@ impl Default for LiveConfig {
             destinations: Vec::new(),
         }
     }
+}
+
+/// A new scene: the whole first screen.
+pub fn default_scene() -> Scene {
+    Scene {
+        id: "scene-1".into(),
+        name: "ฉากหลัก".into(),
+        layers: vec![Layer::new("layer-1", "จอ 1", LayerKind::Screen { monitor: 0 }, 0.0, 0.0, 1.0, 1.0)],
+    }
+}
+
+/// Settings from before scenes: their source (and camera) become the first scene.
+pub fn migrate(c: &mut LiveConfig) {
+    if c.scenes.is_empty() {
+        let mut s = default_scene();
+        let (name, kind) = match &c.source {
+            Source::Screen { monitor } => (format!("จอ {}", monitor + 1), LayerKind::Screen { monitor: *monitor }),
+            Source::Window { title } => (title.clone(), LayerKind::Window { title: title.clone() }),
+        };
+        s.layers[0].name = name;
+        s.layers[0].kind = kind;
+        if let Some(dev) = &c.camera.device {
+            let cam = &c.camera;
+            s.layers.push(Layer::new("layer-2", "กล้อง", LayerKind::Camera { device: dev.clone() }, cam.x, cam.y, cam.w, cam.w));
+        }
+        c.scenes.push(s);
+    }
+    if !c.scenes.iter().any(|s| s.id == c.active_scene) {
+        c.active_scene = c.scenes[0].id.clone();
+    }
+}
+
+/// The scene on air (the first one if the saved id is gone).
+pub fn active(c: &LiveConfig) -> &Scene {
+    c.scenes.iter().find(|s| s.id == c.active_scene).or(c.scenes.first()).expect("migrate() always leaves a scene")
 }
 
 pub fn default_url(p: Platform) -> &'static str {
@@ -137,6 +236,15 @@ pub fn warnings(c: &LiveConfig, has_nvenc: bool) -> Vec<String> {
     let mut w = Vec::new();
     if !has_nvenc && c.canvas.height > 1080 {
         w.push(format!("ไม่พบการ์ดจอ NVIDIA: ภาพหลักทำได้สูงสุด 1080p (ตอนนี้ตั้ง {}p)", c.canvas.height));
+    }
+    if let Some(s) = c.scenes.iter().find(|s| s.id == c.active_scene).or(c.scenes.first()) {
+        for l in s.layers.iter().filter(|l| l.visible) {
+            if let LayerKind::Image { path } | LayerKind::Video { path } = &l.kind {
+                if !Path::new(path).is_file() {
+                    w.push(format!("เลเยอร์ {}: ไม่พบไฟล์ {path} — จะถูกข้าม", l.name));
+                }
+            }
+        }
     }
     for d in c.destinations.iter().filter(|d| d.enabled) {
         let who = format!("{} · {}", d.name, platform_name(d.platform));
@@ -211,6 +319,7 @@ pub fn load_from(path: &Path) -> LiveConfig {
         // a key that cannot be opened (another Windows user, another PC) is dropped, not shown
         d.key = d.key.strip_prefix(SEALED).and_then(unprotect).unwrap_or_default();
     }
+    migrate(&mut c);
     c
 }
 
@@ -339,6 +448,7 @@ mod tests {
     fn keys_round_trip_encrypted() {
         let path = std::env::temp_dir().join(format!("bk-live-{}.json", std::process::id()));
         let mut c = LiveConfig::default();
+        migrate(&mut c); // what the app saves always has its scenes
         c.destinations.push(dest(Platform::Youtube, 1080, false));
         save_to(&path, &c).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -360,6 +470,50 @@ mod tests {
         typed.destinations[0].id = "other".into();
         typed.destinations[0].key = "••••1234".into();
         assert_eq!(with_keys(typed, &stored).destinations[0].key, "", "a masked key for an unknown id is not a key");
+    }
+
+    #[test]
+    fn old_settings_become_the_main_scene() {
+        let path = std::env::temp_dir().join(format!("bk-live-old-{}.json", std::process::id()));
+        let old = r#"{"source":{"kind":"window","title":"Minecraft"},"camera":{"device":"Cam","x":0.7,"y":0.6,"w":0.25},
+            "canvas":{"height":1080,"fps":60,"encoder":"nvenc"},"mic":null,"micVolume":1.0,"desktopVolume":0.5,
+            "destinations":[{"id":"y","platform":"youtube","name":"YouTube","url":"rtmp://a","key":"","enabled":true,"vertical":false,"height":1080,"fps":60,"kbps":9000}]}"#;
+        std::fs::write(&path, old).unwrap();
+        let c = load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(c.scenes.len(), 1);
+        let s = active(&c);
+        assert_eq!(s.name, "ฉากหลัก");
+        assert_eq!(s.layers.len(), 2);
+        assert_eq!(s.layers[0].kind, LayerKind::Window { title: "Minecraft".into() });
+        assert_eq!((s.layers[0].x, s.layers[0].y, s.layers[0].w, s.layers[0].h), (0.0, 0.0, 1.0, 1.0));
+        assert_eq!(s.layers[1].kind, LayerKind::Camera { device: "Cam".into() });
+        assert_eq!((s.layers[1].x, s.layers[1].y, s.layers[1].w, s.layers[1].h), (0.7, 0.6, 0.25, 0.25));
+        assert_eq!((c.destinations.len(), c.desktop_volume), (1, 0.5), "the rest is kept");
+    }
+
+    #[test]
+    fn new_config_has_one_scene_with_the_screen() {
+        let mut c = LiveConfig::default();
+        migrate(&mut c);
+        assert_eq!(c.scenes.len(), 1);
+        assert_eq!(c.active_scene, c.scenes[0].id);
+        assert_eq!(active(&c).layers.len(), 1);
+        assert_eq!(active(&c).layers[0].kind, LayerKind::Screen { monitor: 0 });
+        let again = c.clone();
+        migrate(&mut c);
+        assert_eq!(c, again, "migrating twice changes nothing");
+        c.active_scene = "gone".into();
+        assert_eq!(active(&c).id, c.scenes[0].id);
+    }
+
+    #[test]
+    fn missing_layer_file_warns() {
+        let mut c = LiveConfig::default();
+        migrate(&mut c);
+        c.scenes[0].layers.push(Layer::new("l9", "โลโก้", LayerKind::Image { path: "C:/no/such/logo.png".into() }, 0.0, 0.0, 0.2, 0.2));
+        let w = warnings(&c, true);
+        assert!(w.iter().any(|s| s.contains("โลโก้") && s.contains("ไม่พบไฟล์")), "{w:?}");
     }
 
     #[test]

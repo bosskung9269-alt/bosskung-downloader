@@ -471,24 +471,40 @@
   <main id="pageLive" class="hidden">
     <section class="card live-top">
       <div class="live-left">
+        <div class="live-row live-scenes">
+          <div id="liveScenes" class="live-scene-tabs"></div>
+          <button id="liveSceneAdd" class="ghost small" title="ฉากใหม่ (คัดลอกเลเยอร์จากฉากนี้)">＋ ฉาก</button>
+          <button id="liveSceneRename" class="ghost small" title="เปลี่ยนชื่อฉากนี้">✏</button>
+          <button id="liveSceneDel" class="ghost small danger" title="ลบฉากนี้">🗑</button>
+          <span class="ip-gap"></span>
+          <button id="liveApply" class="primary small hidden" title="ส่งเลเยอร์ที่แก้ขึ้นไลฟ์ (ทุกช่องจะต่อใหม่ ~4 วินาที)">⤴ ใช้กับไลฟ์</button>
+        </div>
         <div class="live-screen" id="liveScreen">
           <img id="livePrev" alt="" class="hidden">
-          <div id="liveCam" class="live-cam hidden" title="ลากเพื่อย้ายกล้อง · ลากมุมขวาล่างเพื่อย่อ/ขยาย"><span>📷 กล้อง</span><i class="live-cam-size"></i></div>
-          <div id="liveIdle" class="live-idle"><b>ภาพตัวอย่าง</b><span class="muted">กด 👁 ดูภาพตัวอย่าง เพื่อจัดตำแหน่งกล้องก่อนไลฟ์</span></div>
+          <div id="liveSel" class="live-cam hidden" title="ลากเพื่อย้าย · ลากมุมขวาล่างเพื่อย่อ/ขยาย"><span></span><i class="live-cam-size"></i></div>
+          <div id="liveIdle" class="live-idle"><b>ภาพตัวอย่าง</b><span class="muted">กด 👁 ดูภาพตัวอย่าง แล้วจัดเลเยอร์ก่อนไลฟ์</span></div>
           <span id="liveOnAir" class="live-onair hidden">● LIVE</span>
         </div>
         <div class="live-row">
-          <div class="up-seg" id="liveSrcKind"><button data-v="screen">🖥 ทั้งจอ</button><button data-v="window">🪟 หน้าต่าง</button></div>
-          <select id="liveMonitor"></select>
-          <select id="liveWindow" class="hidden"></select>
-          <button id="liveRescan" class="ghost small" title="หาจอ หน้าต่าง กล้อง ไมค์ใหม่">↻</button>
-        </div>
-        <p id="liveSrcNote" class="muted live-small hidden">จับตามตำแหน่งหน้าต่างบนจอ — ถ้ามีหน้าต่างอื่นมาทับจะเห็นด้วย ถ้าย้ายหน้าต่าง กด 👁 ใหม่ · ถ้าหน้าต่างถูกย่อ จะจับทั้งจอแทน</p>
-        <div class="live-row">
-          <span class="up-k">กล้อง</span>
-          <select id="liveCamera"></select>
+          <span id="liveEditNote" class="muted live-small"></span>
           <span class="ip-gap"></span>
           <button id="livePreviewBtn" class="ghost small">👁 ดูภาพตัวอย่าง</button>
+        </div>
+        <div class="live-layers-wrap">
+          <div class="live-layers">
+            <div class="live-row"><b>🧱 เลเยอร์</b><span class="muted live-small">บนสุดในรายการ = บนสุดในภาพ</span><span class="ip-gap"></span><button id="liveRescan" class="ghost small" title="หาจอ หน้าต่าง กล้อง ไมค์ใหม่">↻</button></div>
+            <div id="liveLayerList" class="live-layer-list"></div>
+            <div class="live-add" id="liveAddLayer">
+              <button class="ghost small" data-kind="screen">🖥 จอ</button>
+              <button class="ghost small" data-kind="window">🪟 หน้าต่าง</button>
+              <button class="ghost small" data-kind="camera">📷 กล้อง</button>
+              <button class="ghost small" data-kind="image">🖼 รูป</button>
+              <button class="ghost small" data-kind="text">🔤 ข้อความ</button>
+              <button class="ghost small" data-kind="video">🎞 วิดีโอ</button>
+              <button class="ghost small" data-kind="color">▭ กล่องสี</button>
+            </div>
+          </div>
+          <div class="live-props" id="liveProps"></div>
         </div>
       </div>
       <div class="live-right">

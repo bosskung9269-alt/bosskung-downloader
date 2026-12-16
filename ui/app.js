@@ -3019,7 +3019,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- ไลฟ์: screen/window + camera + sound -> several RTMP destinations ----------
 const live = {
-  cfg: null, dev: null, running: false, preview: false, startedIds: new Set(),
+  cfg: null, dev: null, running: false, preview: false, startedIds: new Set(), sel: null, onAir: null,
   gains: { mic: 1, desk: 1, micOn: true, deskOn: true }, saveTimer: 0, loaded: false,
 };
 
@@ -3045,9 +3045,6 @@ async function liveScan() {
     sel.value = value != null ? String(value) : (first ? first[0] : '');
     if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
   };
-  fill($('liveMonitor'), d.monitors.map(([i, l]) => [String(i), l]), c.source.kind === 'screen' ? c.source.monitor : 0);
-  fill($('liveWindow'), d.windows.map((w) => [w, w.length > 60 ? w.slice(0, 58) + '…' : w]), c.source.kind === 'window' ? c.source.title : null);
-  fill($('liveCamera'), d.cameras.map((x) => [x, x]), c.camera.device, ['', 'ไม่ใช้กล้อง']);
   fill($('liveMic'), d.mics.map((x) => [x, x]), c.mic, ['', 'ไมค์หลักของ Windows']);
   if (!d.nvenc && c.canvas.encoder === 'nvenc') { c.canvas.encoder = 'x264'; if (c.canvas.height > 1080) c.canvas.height = 1080; }
 }
@@ -3055,10 +3052,6 @@ async function liveScan() {
 function liveRender() {
   const c = live.cfg; if (!c) return;
   const seg = (id, v) => $(id).querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === String(v)));
-  seg('liveSrcKind', c.source.kind);
-  $('liveMonitor').classList.toggle('hidden', c.source.kind !== 'screen');
-  $('liveWindow').classList.toggle('hidden', c.source.kind !== 'window');
-  $('liveSrcNote').classList.toggle('hidden', c.source.kind !== 'window');
   seg('liveHeight', c.canvas.height); seg('liveFps', c.canvas.fps); seg('liveEnc', c.canvas.encoder);
   const nv = live.dev ? live.dev.nvenc : true;
   $('liveEnc').querySelector('[data-v=nvenc]').disabled = !nv;
@@ -3067,16 +3060,200 @@ function liveRender() {
     : c.canvas.height > 1080 ? 'ความละเอียดสูงกว่าจอจริงจะไม่คมขึ้น — 4K คมจริงเมื่อจอหรือเกมเป็น 4K' : '';
   $('liveMicVol').value = Math.round(live.gains.mic * 100); $('liveDeskVol').value = Math.round(live.gains.desk * 100);
   $('liveMicMute').classList.toggle('off', !live.gains.micOn); $('liveDeskMute').classList.toggle('off', !live.gains.deskOn);
-  liveCamBox();
+  liveScenesRender();
+  liveLayersRender();
   liveDests();
   liveLock();
 }
 
-// the camera box over the preview, from config shares
-function liveCamBox() {
-  const c = live.cfg, box = $('liveCam');
-  box.classList.toggle('hidden', !c.camera.device);
-  Object.assign(box.style, { left: c.camera.x * 100 + '%', top: c.camera.y * 100 + '%', width: c.camera.w * 100 + '%', height: c.camera.w * 100 + '%' });
+// ---- scenes and layers ----
+const liveScene = () => live.cfg.scenes.find((s) => s.id === live.cfg.activeScene) || live.cfg.scenes[0];
+const liveLayer = () => (live.sel && liveScene().layers.find((l) => l.id === live.sel)) || null;
+
+function liveScenesRender() {
+  const box = $('liveScenes'), c = live.cfg;
+  box.textContent = '';
+  const onAirId = live.running && live.onAir ? live.onAir.activeScene : null;
+  c.scenes.forEach((s) => {
+    const b = document.createElement('button');
+    b.className = 'ghost small' + (s.id === c.activeScene ? ' sel' : '') + (s.id === onAirId ? ' onair' : '');
+    b.textContent = s.name;
+    b.title = s.id === onAirId ? 'ฉากที่กำลังออกอากาศ' : live.running ? 'สลับไปฉากนี้ — ขึ้นไลฟ์ทันที ทุกช่องจะต่อใหม่ประมาณ 4 วินาที' : 'เปิดฉากนี้';
+    b.onclick = () => liveSwitchScene(s.id);
+    box.append(b);
+  });
+  $('liveSceneDel').disabled = c.scenes.length < 2;
+  const differs = live.running && live.onAir && Live.onAirDiffers(live.onAir, c);
+  $('liveApply').classList.toggle('hidden', !differs);
+  $('liveEditNote').textContent = live.running
+    ? (differs ? 'มีการแก้ที่ยังไม่ขึ้นไลฟ์ — กด ⤴ ใช้กับไลฟ์ (ทุกช่องจะต่อใหม่ประมาณ 4 วินาที)' : 'ภาพตัวอย่างคือภาพที่กำลังออกอากาศ · สลับฉากระหว่างไลฟ์ ทุกช่องจะต่อใหม่ประมาณ 4 วินาที')
+    : 'ลากกรอบบนภาพเพื่อย้าย · ลากมุมขวาล่างเพื่อย่อ/ขยาย';
+}
+
+async function liveSwitchScene(id) {
+  if (id === live.cfg.activeScene) return;
+  live.cfg.activeScene = id;
+  live.sel = null;
+  // during a live a different scene goes on air at once; back to the scene already on air (nothing
+  // changed) does not reconnect anyone
+  if (live.running) { if (Live.onAirDiffers(live.onAir, live.cfg)) await liveApply(); }
+  else liveChanged();
+  liveRender();
+}
+
+async function liveApply() {
+  clearTimeout(live.saveTimer);
+  try {
+    await invoke('live_apply', { config: live.cfg });
+    live.onAir = JSON.parse(JSON.stringify({ activeScene: live.cfg.activeScene, scenes: live.cfg.scenes }));
+    liveNote('ใช้กับไลฟ์แล้ว — ทุกช่องกำลังต่อใหม่ (ประมาณ 4 วินาที)');
+  } catch (e) { liveNote(String(e), true); }
+  liveScenesRender();
+}
+
+// keepProps: an edit made in the properties panel — rebuilding it would take the focus / the dragged
+// slider away after one key or one step
+function liveLayersRender(keepProps) {
+  const list = $('liveLayerList'), s = liveScene();
+  list.textContent = '';
+  if (live.sel && !s.layers.some((l) => l.id === live.sel)) live.sel = null;
+  [...s.layers].reverse().forEach((l, shown) => {
+    const row = document.createElement('div');
+    row.className = 'live-layer' + (l.id === live.sel ? ' sel' : '') + (l.visible ? '' : ' off');
+    row.dataset.id = l.id;
+    row.draggable = true;
+    const k = Live.KINDS[l.kind] || {};
+    const btn = (text, title, fn, dim) => {
+      const b = document.createElement('button');
+      b.textContent = text; b.title = title; if (dim) b.className = 'dim';
+      b.onclick = (e) => { e.stopPropagation(); fn(); };
+      return b;
+    };
+    const name = document.createElement('span');
+    name.className = 'l-name';
+    name.textContent = `${k.icon || ''} ${l.name}`;
+    row.append(
+      name,
+      btn(l.visible ? '👁' : '🚫', l.visible ? 'ซ่อน' : 'แสดง', () => { l.visible = !l.visible; liveLayerChanged(); }),
+      btn('🔒', l.locked ? 'ปลดล็อก' : 'ล็อก (กันลากโดยไม่ตั้งใจ)', () => { l.locked = !l.locked; liveLayerChanged(); }, !l.locked),
+      btn('▲', 'ขึ้นหนึ่งชั้น', () => { Live.moveLayer(s, l.id, +1); liveLayerChanged(); }),
+      btn('▼', 'ลงหนึ่งชั้น', () => { Live.moveLayer(s, l.id, -1); liveLayerChanged(); }),
+      btn('✕', 'ลบเลเยอร์', () => { s.layers = s.layers.filter((x) => x !== l); liveLayerChanged(); }),
+    );
+    row.onclick = () => { live.sel = l.id; liveLayersRender(); };
+    row.ondragstart = (e) => { e.dataTransfer.setData('text/plain', l.id); };
+    row.ondragover = (e) => { e.preventDefault(); row.classList.add('drop'); };
+    row.ondragleave = () => row.classList.remove('drop');
+    row.ondrop = (e) => {
+      e.preventDefault(); row.classList.remove('drop');
+      const id = e.dataTransfer.getData('text/plain');
+      if (id && id !== l.id) { Live.reorder(s, id, shown); liveLayerChanged(); }
+    };
+    list.append(row);
+  });
+  if (!keepProps) livePropsRender();
+  liveSelBox();
+}
+
+// a value typed / slid in the properties panel
+function liveLayerEdited() {
+  liveLayersRender(true);
+  liveScenesRender();
+  liveSave();
+  if (live.preview && !live.running) { clearTimeout(live.prevTimer); live.prevTimer = setTimeout(() => livePreviewToggle(true), 600); }
+}
+
+// something in the scene changed: save; show it in the preview when not live
+function liveLayerChanged() {
+  liveLayersRender();
+  liveScenesRender();
+  liveSave();
+  if (live.preview && !live.running) { clearTimeout(live.prevTimer); live.prevTimer = setTimeout(() => livePreviewToggle(true), 600); }
+}
+
+function liveSelBox() {
+  const box = $('liveSel'), l = liveLayer();
+  box.classList.toggle('hidden', !l || !l.visible);
+  if (!l) return;
+  box.classList.toggle('locked', !!l.locked);
+  box.querySelector('span').textContent = l.name;
+  Object.assign(box.style, { left: l.x * 100 + '%', top: l.y * 100 + '%', width: l.w * 100 + '%', height: l.h * 100 + '%' });
+}
+
+function livePropsRender() {
+  const p = $('liveProps'), l = liveLayer();
+  p.textContent = '';
+  if (!l) return;
+  const d = live.dev || { monitors: [], windows: [], cameras: [] };
+  const field = (label, el) => { const lb = document.createElement('label'); lb.append(label, el); p.append(lb); return el; };
+  const input = (type, value, on, attrs) => {
+    const i = document.createElement(type === 'textarea' ? 'textarea' : 'input');
+    if (type !== 'textarea') i.type = type;
+    Object.assign(i, attrs || {});
+    i.value = value;
+    i.oninput = () => { on(i.value); liveLayerEdited(); };
+    return i;
+  };
+  const select = (items, value, on) => {
+    const s = document.createElement('select');
+    items.forEach(([v, label]) => s.append(new Option(label, v)));
+    s.value = String(value);
+    s.onchange = () => { on(s.value); liveLayerEdited(); };
+    return s;
+  };
+  field('ชื่อ', input('text', l.name, (v) => (l.name = v)));
+  if (l.kind === 'screen') field('จอ', select(d.monitors.map(([i, n]) => [String(i), n]), l.monitor, (v) => (l.monitor = +v)));
+  if (l.kind === 'window') {
+    const items = d.windows.map((w) => [w, w.length > 50 ? w.slice(0, 48) + '…' : w]);
+    if (l.title && !d.windows.includes(l.title)) items.unshift([l.title, l.title + ' (ไม่เปิดอยู่)']);
+    if (!l.title) items.unshift(['', 'เลือกหน้าต่าง…']);
+    field('หน้าต่าง', select(items, l.title, (v) => { l.title = v; if (v) l.name = v.length > 28 ? v.slice(0, 27) + '…' : v; }));
+    const n = document.createElement('p'); n.className = 'muted live-small';
+    n.textContent = 'จับตามตำแหน่งหน้าต่างบนจอ — ถ้ามีหน้าต่างอื่นทับจะเห็นด้วย ถ้าถูกย่อจะซ่อนเลเยอร์นี้ไว้ก่อน';
+    p.append(n);
+  }
+  if (l.kind === 'camera') {
+    const items = d.cameras.map((c) => [c, c]);
+    if (!l.device) items.unshift(['', 'เลือกกล้อง…']);
+    field('กล้อง', select(items, l.device, (v) => (l.device = v)));
+  }
+  if (l.kind === 'image' || l.kind === 'video') {
+    const row = document.createElement('div'); row.className = 'p-row';
+    const path = document.createElement('span'); path.className = 'muted live-small'; path.textContent = l.path ? Live.fileName(l.path) : 'ยังไม่ได้เลือกไฟล์';
+    path.title = l.path;
+    const pick = document.createElement('button'); pick.className = 'ghost small'; pick.textContent = '📂 เลือกไฟล์';
+    pick.onclick = async () => {
+      const f = await invoke('live_pick_file', { kind: l.kind });
+      if (f) { l.path = f; l.name = Live.fileName(f); liveLayerChanged(); }
+    };
+    row.append(pick, path);
+    p.append(row);
+  }
+  if (l.kind === 'text') {
+    field('ข้อความ', input('textarea', l.text, (v) => (l.text = v), { rows: 2, spellcheck: false }));
+    field('ฟอนต์', select([['Kanit', 'Kanit'], ['Prompt', 'Prompt'], ['Leelawadee UI', 'Leelawadee UI']], l.font, (v) => (l.font = v)));
+    field('ขนาด', input('range', l.size, (v) => (l.size = +v), { min: 2, max: 25, step: 0.5 }));
+    const row = document.createElement('div'); row.className = 'p-row';
+    const col = (label, key) => { const lb = document.createElement('label'); lb.append(label, input('color', l[key], (v) => (l[key] = v))); row.append(lb); };
+    col('สี', 'color'); col('ขอบ', 'outline');
+    p.append(row);
+    field('ขอบหนา', input('range', l.border, (v) => (l.border = +v), { min: 0, max: 25 }));
+  }
+  if (l.kind === 'color') field('สี', input('color', l.color, (v) => (l.color = v)));
+  field('ความทึบ', input('range', Math.round(l.opacity * 100), (v) => (l.opacity = +v / 100), { min: 5, max: 100 }));
+  if (l.kind !== 'color' && l.kind !== 'text') {
+    const crop = document.createElement('div'); crop.className = 'p-crop';
+    [['ครอปซ้าย', 'l'], ['ครอปขวา', 'r'], ['ครอปบน', 't'], ['ครอปล่าง', 'b']].forEach(([label, k]) => {
+      const s = document.createElement('span'); s.textContent = label;
+      crop.append(s, input('range', Math.round(l.crop[k] * 100), (v) => (l.crop[k] = +v / 100), { min: 0, max: 45 }));
+    });
+    p.append(crop);
+  }
+  const row = document.createElement('div'); row.className = 'p-row';
+  const act = (text, fn) => { const b = document.createElement('button'); b.className = 'ghost small'; b.textContent = text; b.onclick = () => { fn(); liveLayerChanged(); }; row.append(b); };
+  act('⛶ เต็มจอ', () => Object.assign(l, { x: 0, y: 0, w: 1, h: 1 }));
+  act('⊡ กลางจอ', () => Object.assign(l, { x: (1 - l.w) / 2, y: (1 - l.h) / 2 }));
+  p.append(row);
 }
 
 function liveDests() {
@@ -3137,7 +3314,7 @@ async function liveKbps(d) {
 // while live: only the switches of channels that started, the sound and stop stay usable
 function liveLock() {
   const busy = live.running;
-  document.querySelectorAll('#pageLive .live-right select, #pageLive .live-right .up-seg button, #liveSrcKind button, #liveMonitor, #liveWindow, #liveCamera, #liveRescan, #pageLive [data-add]')
+  document.querySelectorAll('#pageLive .live-right select, #pageLive .live-right .up-seg button, #pageLive [data-add]')
     .forEach((x) => { if (busy) x.disabled = true; });
   if (!busy) liveRenderDisabled();
   $('liveDests').querySelectorAll('.live-dest').forEach((el) => {
@@ -3150,10 +3327,11 @@ function liveLock() {
   $('livePreviewBtn').textContent = live.preview ? '⏸ หยุดดู' : '👁 ดูภาพตัวอย่าง';
   $('livePreviewBtn').disabled = busy;
   $('liveOnAir').classList.toggle('hidden', !busy);
+  liveScenesRender();
 }
 
 function liveRenderDisabled() {
-  document.querySelectorAll('#pageLive .live-right select, #liveSrcKind button, #liveMonitor, #liveWindow, #liveCamera, #liveRescan, #pageLive [data-add], #liveFps button')
+  document.querySelectorAll('#pageLive .live-right select, #pageLive [data-add], #liveFps button')
     .forEach((x) => (x.disabled = false));
   const c = live.cfg, nv = live.dev ? live.dev.nvenc : true;
   $('liveEnc').querySelector('[data-v=nvenc]').disabled = !nv;
@@ -3242,7 +3420,7 @@ async function livePreviewToggle(force) {
 // layout changes restart the preview so it shows them
 function liveChanged() {
   liveSave(); liveRender();
-  if (live.preview) setTimeout(() => livePreviewToggle(true), 450);
+  if (live.preview && !live.running) setTimeout(() => livePreviewToggle(true), 450);
 }
 
 async function liveGo() {
@@ -3262,41 +3440,79 @@ async function liveGo() {
     await invoke('live_start', { config: live.cfg });
     live.running = true;
     live.startedIds = new Set(on.map((d) => d.id));
+    live.onAir = JSON.parse(JSON.stringify({ activeScene: live.cfg.activeScene, scenes: live.cfg.scenes }));
     liveLock();
   } catch (e) { liveNote(String(e), true); }
 }
 
-// camera box: drag to move, corner to resize; saved as shares of the picture
+// the selected layer's box: drag to move, corner to resize; saved as shares of the picture
 (() => {
-  const box = $('liveCam');
+  const box = $('liveSel');
   box.addEventListener('pointerdown', (e) => {
-    if (live.running) return;
+    const l = liveLayer();
+    if (!l || l.locked) return;
     e.preventDefault();
     const scr = $('liveScreen').getBoundingClientRect(), b = box.getBoundingClientRect();
     const resize = e.target.classList.contains('live-cam-size');
     const sx = e.clientX, sy = e.clientY;
     const move = (ev) => {
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
-      const px = resize ? { left: b.left - scr.left, top: b.top - scr.top, width: b.width + dx } : { left: b.left - scr.left + dx, top: b.top - scr.top + dy, width: b.width };
-      Object.assign(live.cfg.camera, Live.camRect(px, { width: scr.width, height: scr.height }));
-      liveCamBox();
+      const px = resize
+        ? { left: b.left - scr.left, top: b.top - scr.top, width: b.width + dx, height: b.height + dy }
+        : { left: b.left - scr.left + dx, top: b.top - scr.top + dy, width: b.width, height: b.height };
+      Object.assign(l, Live.boxToLayer(px, { width: scr.width, height: scr.height }));
+      liveSelBox();
     };
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); liveChanged(); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); liveLayerChanged(); };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
 })();
 
-$('liveSrcKind').onclick = (e) => {
-  const b = e.target.closest('button'); if (!b) return;
-  live.cfg.source = b.dataset.v === 'window' ? { kind: 'window', title: $('liveWindow').value || '' } : { kind: 'screen', monitor: +$('liveMonitor').value || 0 };
-  liveChanged();
+document.querySelectorAll('#liveAddLayer [data-kind]').forEach((b) => (b.onclick = async () => {
+  const kind = b.dataset.kind, opts = {};
+  if (kind === 'image' || kind === 'video') {
+    const f = await invoke('live_pick_file', { kind });
+    if (!f) return;
+    opts.path = f;
+  }
+  if (kind === 'camera' && live.dev && live.dev.cameras[0]) opts.device = live.dev.cameras[0];
+  if (kind === 'window' && live.dev && live.dev.windows[0]) opts.title = live.dev.windows[0];
+  const l = Live.addLayer(liveScene(), kind, opts);
+  live.sel = l.id;
+  liveLayerChanged();
+}));
+$('liveSceneAdd').onclick = () => {
+  const s = Live.newScene(live.cfg, `ฉาก ${live.cfg.scenes.length + 1}`, liveScene());
+  live.cfg.activeScene = s.id; // while live: edited here, goes on air with ⤴ ใช้กับไลฟ์
+  live.sel = null;
+  liveLayerChanged();
 };
-$('liveMonitor').onchange = () => { live.cfg.source = { kind: 'screen', monitor: +$('liveMonitor').value }; liveChanged(); };
-$('liveWindow').onchange = () => { live.cfg.source = { kind: 'window', title: $('liveWindow').value }; liveChanged(); };
-$('liveCamera').onchange = () => { live.cfg.camera.device = $('liveCamera').value || null; liveChanged(); };
+$('liveSceneRename').onclick = () => {
+  const s = liveScene(), tab = $('liveScenes').querySelector('button.sel');
+  if (!tab) return;
+  const i = document.createElement('input');
+  i.value = s.name;
+  const done = () => { s.name = i.value.trim() || s.name; liveSave(); liveScenesRender(); };
+  i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); if (e.key === 'Escape') { i.value = s.name; i.blur(); } };
+  i.onblur = done;
+  tab.replaceWith(i);
+  i.focus(); i.select();
+};
+$('liveSceneDel').onclick = async () => {
+  const c = live.cfg, s = liveScene();
+  if (c.scenes.length < 2) return;
+  if (live.running && live.onAir && live.onAir.activeScene === s.id) { liveNote('ฉากนี้กำลังออกอากาศ — สลับไปฉากอื่นก่อนลบ', true); return; }
+  if (!(await askModal({ title: `ลบฉาก "${s.name}"?`, icon: '🗑', ok: 'ลบ', text: 'เลเยอร์ในฉากนี้จะหายไปด้วย' }))) return;
+  c.scenes = c.scenes.filter((x) => x !== s);
+  c.activeScene = c.scenes[0].id;
+  live.sel = null;
+  liveLayerChanged();
+};
+$('liveApply').onclick = liveApply;
 $('liveMic').onchange = () => { live.cfg.mic = $('liveMic').value || null; liveSave(); if (live.preview) livePreviewToggle(true); };
 $('liveRescan').onclick = async () => { await liveScan(); liveRender(); };
+window.addEventListener('resize', () => { if (live.cfg) liveSelBox(); });
 $('liveHeight').onclick = (e) => { const b = e.target.closest('button'); if (b && !b.disabled) { live.cfg.canvas.height = +b.dataset.v; liveChanged(); } };
 $('liveFps').onclick = (e) => { const b = e.target.closest('button'); if (b) { live.cfg.canvas.fps = +b.dataset.v; liveChanged(); } };
 $('liveEnc').onclick = (e) => {
@@ -3536,7 +3752,10 @@ function devStub() {
           };
           if (cmd === 'live_devices') return { monitors: [[0, 'จอ 1 · 1920×1080'], [1, 'จอ 2 · 3840×2160']], windows: ['Minecraft', 'Google Chrome', 'OBS'], cameras: ['Logitech C920'], mics: ['Microphone (Maono)', 'Headset'], nvenc: !/nvenc=0/.test(location.search) };
           if (cmd === 'live_get_config') {
-            liveCfg = liveCfg || { source: { kind: 'screen', monitor: 0 }, camera: { device: null, x: 0.72, y: 0.68, w: 0.25 }, canvas: { height: 1080, fps: 60, encoder: 'nvenc' }, mic: null, micVolume: 1, desktopVolume: 1, destinations: [] };
+            liveCfg = liveCfg || {
+              scenes: [{ id: 'scene-1', name: 'ฉากหลัก', layers: [{ id: 'layer-1', name: 'จอ 1', kind: 'screen', monitor: 0, visible: true, locked: false, x: 0, y: 0, w: 1, h: 1, crop: { l: 0, t: 0, r: 0, b: 0 }, opacity: 1 }] }],
+              activeScene: 'scene-1', canvas: { height: 1080, fps: 60, encoder: 'nvenc' }, mic: null, micVolume: 1, desktopVolume: 1, destinations: [],
+            };
             return [JSON.parse(JSON.stringify(liveCfg)), []];
           }
           if (cmd === 'live_save_config') {
@@ -3558,6 +3777,8 @@ function devStub() {
           if (cmd === 'live_preview') { run(args.config, true); return; }
           if (cmd === 'live_start') { window.__liveStarted = args.config; run(args.config, false); return; }
           if (cmd === 'live_stop') { stopL(); return; }
+          if (cmd === 'live_apply') { window.__liveApplied = JSON.parse(JSON.stringify(args.config)); return; }
+          if (cmd === 'live_pick_file') return args.kind === 'video' ? 'C:\\demo\\loop.mp4' : 'C:\\demo\\logo.png';
           if (cmd === 'live_gains') { window.__liveGains = args.gains; return; }
           if (cmd === 'live_toggle') { if (args.on) liveOn.add(args.id); else liveOn.delete(args.id); return; }
           if (cmd === 'live_status') return { running: !!liveTimer, preview: false, encoderFps: 0, dropped: 0, dests: [], note: null, error: null };
