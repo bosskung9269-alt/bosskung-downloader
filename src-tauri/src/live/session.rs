@@ -463,7 +463,19 @@ struct Run {
     kids: Arc<Kids>,
     threads: Vec<std::thread::JoinHandle<()>>,
     onair: Onair,
-    sub: Option<Arc<Mutex<Option<super::livesub::Engine>>>>,
+    preview_only: bool,
+    /// the microphone for ซับสด, and the subtitle picture's port (both can appear mid-live)
+    tap: super::audio::Tap,
+    sub_port: Arc<Mutex<Option<u16>>>,
+}
+
+/// The live-subtitle engine kept across preview restarts and from preview to live, so editing
+/// layers does not reload the model; shut down when the user stops or no scene has its layer.
+struct SubKeep {
+    engine: super::livesub::Engine,
+    tap: std::sync::mpsc::Sender<Vec<f32>>,
+    words: String,
+    kids: Arc<Kids>,
 }
 
 #[derive(Clone)]
@@ -636,10 +648,14 @@ pub fn resolve(
                 }
             },
             LayerKind::Color { color } => Some(Input::Color(color.clone())),
+            LayerKind::LiveSub { .. } if out.iter().any(|r: &graph::Resolved| matches!(r.input, Input::SubFeed(_))) => {
+                notes.push(format!("เลเยอร์ {}: มีซับสดในฉากนี้แล้ว ใช้ได้ฉากละหนึ่ง", l.name));
+                None
+            }
             LayerKind::LiveSub { .. } => match env.sub_port {
                 Some(p) => Some(Input::SubFeed(p)),
                 None => {
-                    notes.push(format!("เลเยอร์ {}: ซับสดยังไม่พร้อม (ยังไม่ได้โหลดโมเดล หรือปิดซับสดอยู่)", l.name));
+                    notes.push(format!("เลเยอร์ {}: ซับสดยังไม่พร้อม — ดูข้อความซับสดในแถบด้านล่าง", l.name));
                     None
                 }
             },
@@ -681,7 +697,7 @@ fn real_env_text(ffmpeg: std::path::PathBuf, fonts: Arc<Vec<(String, Vec<u8>)>>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot, fonts: Arc<Vec<(String, Vec<u8>)>>, sub_port: Option<u16>) {
+fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, u16)>, slot: Slot, fonts: Arc<Vec<(String, Vec<u8>)>>, sub_port: Arc<Mutex<Option<u16>>>) {
     let mut policy = EncoderPolicy::default();
     // cameras that went away and files ffmpeg could not open: left out from then on
     let mut lost: std::collections::HashSet<String> = Default::default();
@@ -697,7 +713,7 @@ fn encoder_loop(ctx: Ctx, onair: Onair, preview_only: bool, ports: Vec<(String, 
         let my_round = onair.round.load(Ordering::Relaxed);
         let cfg = onair.cfg.lock().unwrap().clone();
         let text_env = real_env_text(ctx.ffmpeg.clone(), fonts.clone(), cfg.canvas.height);
-        let env = Env { window: &window_env, file_exists: &file_env, text_png: &text_env, monitors: devices::monitor_count(), sub_port };
+        let env = Env { window: &window_env, file_exists: &file_env, text_png: &text_env, monitors: devices::monitor_count(), sub_port: *sub_port.lock().unwrap() };
         let (layers, notes) = resolve(super::config::active(&cfg), &cfg.canvas, &mut windows, &lost, &env);
         ctx.status.lock().unwrap().note = if notes.is_empty() { None } else { Some(notes.join(" · ")) };
         // a restart carries on the stream's clock from the start of the live
@@ -942,6 +958,9 @@ pub struct Live {
     toggles: Arc<Mutex<HashMap<String, bool>>>,
     /// Kanit / Prompt for text layers
     fonts: Arc<Vec<(String, Vec<u8>)>>,
+    sub: Arc<Mutex<Option<SubKeep>>>,
+    /// the scenes the live-subtitle engine draws for (kept in step with what is on air)
+    sub_cfg: Arc<Mutex<LiveConfig>>,
 }
 
 impl Live {
@@ -955,7 +974,7 @@ impl Live {
     }
 
     pub fn with_emit(tools: Arc<std::sync::RwLock<Tools>>, emit: Emit) -> Self {
-        Live { emit, tools, gains: Default::default(), run: Mutex::new(None), status: Default::default(), toggles: Default::default(), fonts: Default::default() }
+        Live { emit, tools, gains: Default::default(), run: Mutex::new(None), status: Default::default(), toggles: Default::default(), fonts: Default::default(), sub: Default::default(), sub_cfg: Default::default() }
     }
 
     /// "ใช้กับไลฟ์" / a scene switch: the running encoder starts again with these scenes; the
@@ -963,12 +982,17 @@ impl Live {
     pub fn apply(&self, c: &LiveConfig) -> Result<(), String> {
         let run = self.run.lock().unwrap();
         let run = run.as_ref().ok_or("ยังไม่ได้เริ่มไลฟ์หรือพรีวิว")?;
-        {
+        let now = {
             let mut cfg = run.onair.cfg.lock().unwrap();
             cfg.scenes = c.scenes.clone();
             cfg.active_scene = c.active_scene.clone();
             super::config::migrate(&mut cfg);
-        }
+            cfg.clone()
+        };
+        // a live-subtitle layer added (or the model downloaded) during the live starts here
+        let got = self.ensure_sub(&now);
+        *run.tap.lock().unwrap() = got.as_ref().map(|(tx, _)| tx.clone());
+        *run.sub_port.lock().unwrap() = got.map(|(_, p)| p);
         if let Some(pid) = *run.onair.pid.lock().unwrap() {
             run.onair.restart.store(true, Ordering::Relaxed);
             run.kids.kill(pid);
@@ -1000,7 +1024,7 @@ impl Live {
 
     fn begin(&self, mut c: LiveConfig, preview_only: bool) -> Result<(), String> {
         super::config::migrate(&mut c); // there is always a scene to put on air
-        self.stop();
+        self.stop_run(false);
         let ffmpeg = self.tools.read().unwrap().ffmpeg_dir.as_ref().map(|d| d.join("ffmpeg.exe")).filter(|p| p.is_file())
             .ok_or("ไม่พบ FFmpeg — ไปที่ ☰ → ส่วนประกอบที่จำเป็น")?;
         let enabled: Vec<String> = c.destinations.iter().filter(|d| d.enabled).map(|d| d.id.clone()).collect();
@@ -1029,24 +1053,28 @@ impl Live {
         let ctx = Ctx { emit: self.emit.clone(), ffmpeg, stop: stop.clone(), kids: kids.clone(), status: self.status.clone() };
         let slot = Slot::default();
         let onair = Onair { cfg: Arc::new(Mutex::new(c.clone())), restart: Default::default(), pid: Default::default(), round: Default::default() };
-        // ซับสด: started when any scene has its layer and the model is here (toggling needs no restart)
-        let (tap, sub) = match self.start_sub(&c, &ctx, &onair) {
-            Some((tx, eng)) => (Some(tx), Some(Arc::new(Mutex::new(Some(eng))))),
-            None => (None, None),
-        };
-        let sub_port = sub.as_ref().and_then(|s| s.lock().unwrap().as_ref().map(|e| e.port()));
+        // ซับสด: running while any scene has its layer and the model is here (toggling needs no restart)
+        let got = self.ensure_sub(&c);
+        if !preview_only {
+            if let Some(k) = self.sub.lock().unwrap().as_ref() {
+                k.engine.take_cues(); // this live's .srt starts now
+            }
+        }
+        let tap: super::audio::Tap = Arc::new(Mutex::new(got.as_ref().map(|(tx, _)| tx.clone())));
+        let sub_port = Arc::new(Mutex::new(got.map(|(_, p)| p)));
         let emit = self.emit.clone();
         let audio = Audio::start(
             c.mic.clone(),
             if preview_only { None } else { Some(Box::new(slot.clone())) },
             self.gains.clone(),
             move |l: Levels| emit("live-levels", serde_json::to_value(l).unwrap()),
-            tap,
+            tap.clone(),
         );
         let mut threads = Vec::new();
         let plan = graph::plan(&c, &[], &ports, preview_only);
         {
             let (ctx, onair, ports, fonts) = (ctx.clone(), onair.clone(), ports.clone(), self.fonts.clone());
+            let sub_port = sub_port.clone();
             threads.push(std::thread::spawn(move || encoder_loop(ctx, onair, preview_only, ports, slot, fonts, sub_port)));
         }
         for (id, args) in plan.pushers {
@@ -1055,7 +1083,7 @@ impl Live {
             threads.push(std::thread::spawn(move || pusher_loop(ctx, id, args, toggles, round)));
         }
         {
-            let (ctx, sub) = (ctx.clone(), sub.clone());
+            let (ctx, sub) = (ctx.clone(), self.sub.clone());
             threads.push(std::thread::spawn(move || {
                 let mut tick = 0u32;
                 while !ctx.stopped() {
@@ -1065,8 +1093,8 @@ impl Live {
                         s.gpu = load.map(|l| l.0);
                         s.nvenc = load.map(|l| l.1);
                     }
-                    if let Some(sub) = &sub {
-                        let st = sub.lock().unwrap().as_ref().map(|e| e.status());
+                    let st = sub.lock().unwrap().as_ref().map(|k| k.engine.status());
+                    if st.is_some() {
                         ctx.status.lock().unwrap().live_sub = st;
                     }
                     tick += 1;
@@ -1078,23 +1106,40 @@ impl Live {
                 (ctx.emit)("live-state", serde_json::to_value(s).unwrap());
             }));
         }
-        *self.run.lock().unwrap() = Some(Run { stop, audio: Some(audio), kids, threads, onair, sub });
+        *self.run.lock().unwrap() = Some(Run { stop, audio: Some(audio), kids, threads, onair, preview_only, tap, sub_port });
         Ok(())
     }
 
-    /// The live-subtitle engine for this session, if a scene has its layer and the files are here.
-    fn start_sub(&self, c: &LiveConfig, ctx: &Ctx, onair: &Onair) -> Option<(std::sync::mpsc::Sender<Vec<f32>>, super::livesub::Engine)> {
+    /// Keeps the live-subtitle engine in step with `c`: started when a scene has its layer and the
+    /// files are here, kept (same words) or replaced, shut down when no scene has the layer.
+    /// Returns the microphone sender and the picture port.
+    fn ensure_sub(&self, c: &LiveConfig) -> Option<(std::sync::mpsc::Sender<Vec<f32>>, u16)> {
         use super::config::LayerKind;
-        use super::livesub::{Engine, Look, Setup};
+        use super::livesub::{Engine, Look, Setup, SubStatus};
+        *self.sub_cfg.lock().unwrap() = c.clone();
+        let mut keep = self.sub.lock().unwrap();
         if !super::config::has_live_sub(c) {
+            if let Some(k) = keep.take() {
+                k.engine.stop();
+            }
             return None;
         }
         if crate::stems::missing_files(&crate::subtitle::live_files()) > 0 {
-            ctx.status.lock().unwrap().live_sub = Some(super::livesub::SubStatus { note: Some("ยังไม่ได้โหลดโมเดลซับสด".into()), ..Default::default() });
+            self.status.lock().unwrap().live_sub = Some(SubStatus { note: Some("ยังไม่ได้โหลดโมเดลซับสด — โหลดในแผงของเลเยอร์ซับสด".into()), ..Default::default() });
             return None;
         }
+        if keep.as_ref().is_some_and(|k| k.words != c.live_sub_words) {
+            if let Some(k) = keep.take() {
+                k.engine.stop();
+            }
+        }
+        if let Some(k) = keep.as_ref() {
+            k.engine.set_on(c.live_sub_on);
+            return Some((k.tap.clone(), k.engine.port()));
+        }
         let pack = crate::stems::pack_dir().ok()?;
-        let cfg = onair.cfg.clone();
+        let ffmpeg = self.tools.read().unwrap().ffmpeg_dir.as_ref().map(|d| d.join("ffmpeg.exe"))?;
+        let cfg = self.sub_cfg.clone();
         let look = Arc::new(move || {
             let c = cfg.lock().unwrap();
             let ch = c.canvas.height;
@@ -1123,16 +1168,21 @@ impl Live {
             server: pack.join(crate::subtitle::SERVER.0),
             model: pack.join(crate::subtitle::MODEL.0),
             words: c.live_sub_words.clone(),
-            ffmpeg: ctx.ffmpeg.clone(),
+            ffmpeg,
             fonts: self.fonts.clone(),
             look,
             work,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        match Engine::start(setup, rx, ctx.kids.clone(), c.live_sub_on) {
-            Ok(e) => Some((tx, e)),
+        let kids = Arc::new(Kids::default());
+        match Engine::start(setup, rx, kids.clone(), c.live_sub_on) {
+            Ok(engine) => {
+                let port = engine.port();
+                *keep = Some(SubKeep { engine, tap: tx.clone(), words: c.live_sub_words.clone(), kids });
+                Some((tx, port))
+            }
             Err(e) => {
-                ctx.status.lock().unwrap().live_sub = Some(super::livesub::SubStatus { note: Some(e), ..Default::default() });
+                self.status.lock().unwrap().live_sub = Some(SubStatus { note: Some(e), ..Default::default() });
                 None
             }
         }
@@ -1140,30 +1190,45 @@ impl Live {
 
     /// ซับสด on / off during a preview or a live; no restart, the destinations are left alone.
     pub fn set_live_sub(&self, on: bool) {
-        if let Some(run) = self.run.lock().unwrap().as_ref() {
-            if let Some(sub) = &run.sub {
-                if let Some(e) = sub.lock().unwrap().as_ref() {
-                    e.set_on(on);
-                }
+        self.sub_cfg.lock().unwrap().live_sub_on = on;
+        if let Some(k) = self.sub.lock().unwrap().as_ref() {
+            k.engine.set_on(on);
+        }
+    }
+
+    /// Ends the preview or the live: every ffmpeg is killed, and the live-subtitle engine too.
+    pub fn stop(&self) {
+        self.stop_run(true);
+    }
+
+    /// `stop_sub` false: a preview restart or preview -> live keeps the transcriber loaded.
+    fn stop_run(&self, stop_sub: bool) {
+        let run = self.run.lock().unwrap().take();
+        if let Some(run) = run {
+            self.end_run(run);
+        }
+        if stop_sub {
+            if let Some(k) = self.sub.lock().unwrap().take() {
+                k.engine.stop();
+                k.kids.kill_all();
             }
         }
     }
 
-    /// Ends the preview or the live: every ffmpeg is killed.
-    pub fn stop(&self) {
-        let Some(mut run) = self.run.lock().unwrap().take() else { return };
+    fn end_run(&self, mut run: Run) {
         run.stop.store(true, Ordering::Relaxed);
-        let was_live = self.status.lock().unwrap().running;
-        let cues = run.sub.take().and_then(|s| s.lock().unwrap().take()).map(|e| e.stop()).unwrap_or_default();
+        // the encoder and senders first: nothing below may wait on them
         run.kids.kill_all();
+        *run.tap.lock().unwrap() = None;
         if let Some(a) = run.audio.take() {
             a.stop();
         }
         for t in run.threads.drain(..) {
             let _ = t.join();
         }
-        // the whole live's subtitles, next to the downloads
-        let saved = if was_live && !cues.is_empty() { save_srt(&cues).ok() } else { None };
+        // the whole live's subtitles, next to the downloads (also when the live ended on an error)
+        let cues = if run.preview_only { Vec::new() } else { self.sub.lock().unwrap().as_ref().map(|k| k.engine.take_cues()).unwrap_or_default() };
+        let saved = if cues.is_empty() { None } else { save_srt(&cues).ok() };
         let mut s = self.status.lock().unwrap();
         s.running = false;
         s.preview = false;
@@ -1373,6 +1438,18 @@ mod tests {
         }
         assert_eq!(failed_input("Error opening input file C:\\pics\\bad.png."), Some("C:\\pics\\bad.png".into()));
         assert_eq!(failed_input("[in#2 @ 0] Error opening input: Invalid data found when processing input"), None);
+    }
+
+    #[test]
+    fn only_one_live_subtitle_layer_is_shown() {
+        // the feed serves one picture: a second layer would make ffmpeg wait for it forever
+        use super::super::config::{Canvas, Encoder, Layer, LayerKind};
+        let (w, f, tx) = env_all_ok();
+        let env = Env { window: &w, file_exists: &f, text_png: &tx, monitors: 1, sub_port: Some(45000) };
+        let sub = |id: &str| Layer::new(id, id, LayerKind::LiveSub { font: "Kanit".into(), size: 6.0, color: "#fff".into(), outline: "#000".into(), border: 9.0, box_color: "#000".into(), box_opacity: 0.5, lines: 2 }, 0.0, 0.8, 1.0, 0.2);
+        let (r, notes) = resolve(&scene(vec![sub("a"), sub("b")]), &Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc }, &mut HashMap::new(), &Default::default(), &env);
+        assert_eq!(r.len(), 1, "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("b")), "{notes:?}");
     }
 
     #[test]
@@ -1669,12 +1746,21 @@ mod live_check_sub {
             id: "file".into(), platform: Platform::Custom, name: "file".into(), url: dir.to_string_lossy().into_owned(), key: "out.flv".into(),
             enabled: true, vertical: false, height: 1080, fps: 60, kbps: default_kbps(1080, 60, false),
         });
-        live.start(c).unwrap();
-        let pid = || live.run.lock().unwrap().as_ref().and_then(|r| *r.onair.pid.lock().unwrap());
+        // preview, preview again (a layer edit), then the live: the transcriber stays loaded
+        let server = || live.sub.lock().unwrap().as_ref().map(|k| k.engine.server_pid());
+        live.preview(c.clone()).unwrap();
         let t = Instant::now();
         while !live.status().live_sub.as_ref().is_some_and(|s| s.ready) && t.elapsed() < Duration::from_secs(90) {
             std::thread::sleep(Duration::from_millis(300));
         }
+        let first = server();
+        live.preview(c.clone()).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(server(), first, "a preview restart keeps the model loaded");
+        live.start(c).unwrap();
+        assert_eq!(server(), first, "preview -> live keeps it too");
+        let pid = || live.run.lock().unwrap().as_ref().and_then(|r| *r.onair.pid.lock().unwrap());
+        std::thread::sleep(Duration::from_secs(1));
         for i in 0..8 {
             let s = live.status();
             println!("t+{i}s pid {:?} fps {} drop {} dest {:?} sub {:?}", pid(), s.encoder_fps, s.dropped, s.dests.first().map(|d| &d.state), s.live_sub.as_ref().map(|x| x.ready));

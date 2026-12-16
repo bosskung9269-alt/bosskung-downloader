@@ -48,6 +48,8 @@ pub fn render(ffmpeg: &Path, fonts: &[(String, Vec<u8>)], ass: &str, w: u32, h: 
             std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
         }
     }
+    // a picture left from before must not pass for this one if ffmpeg fails
+    let _ = std::fs::remove_file(out);
     let ass_file = out.with_extension("ass");
     std::fs::write(&ass_file, ass).map_err(|e| e.to_string())?;
     let name = ass_file.file_name().unwrap().to_string_lossy().into_owned();

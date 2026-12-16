@@ -153,7 +153,7 @@ impl Captions {
     }
     /// New words heard at `now`.
     pub fn add(&mut self, text: &str, now: f64) {
-        self.last = now;
+        self.last = self.last.max(now);
         for word in text.split_whitespace() {
             for part in self.fit(word) {
                 let joined = match self.lines.last() {
@@ -193,6 +193,10 @@ impl Captions {
     }
     pub fn text(&self) -> String {
         self.lines.join("\n")
+    }
+    /// The speaker's voice was heard at `now`: the lines stay while they keep talking.
+    pub fn heard(&mut self, now: f64) {
+        self.last = self.last.max(now);
     }
     pub fn clear(&mut self) {
         self.lines.clear();
@@ -428,6 +432,10 @@ impl Engine {
                         origin = heard;
                         continue;
                     }
+                    if m.iter().any(|v| v.unsigned_abs() > 600) {
+                        let now = sh.first.lock().unwrap().map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
+                        sh.captions.lock().unwrap().heard(now);
+                    }
                     for mut p in ch.push(&m) {
                         p.at += origin as f64 / RATE as f64; // seconds since the engine started
                         let _ = ptx.send(p);
@@ -452,8 +460,13 @@ impl Engine {
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 let _ = transcribe(server_port, &vec![0i16; RATE], "");
+                // on the processor the big model is far too slow for live words: say so instead
+                if !sh.status.lock().unwrap().gpu {
+                    sh.status.lock().unwrap().note = Some("ไม่พบการ์ดจอที่รองรับ Vulkan — ซับสดบน CPU ช้าเกินไปจึงไม่ทำงาน (อัปเดตไดรเวอร์การ์ดจอแล้วลองใหม่)".into());
+                    return;
+                }
                 sh.status.lock().unwrap().ready = true;
-                let mut last = String::new();
+                let (mut last, mut failed) = (String::new(), 0u32);
                 while !sh.stop.load(Ordering::Relaxed) {
                     let Ok(mut p) = prx.recv_timeout(Duration::from_millis(200)) else { continue };
                     // fallen behind: keep only the newest piece, the words would be stale anyway
@@ -463,7 +476,19 @@ impl Engine {
                         skipped = true;
                     }
                     let prompt = format!("{words} {last}");
-                    let Ok(text) = transcribe(server_port, &p.samples, &prompt) else { continue };
+                    let text = match transcribe(server_port, &p.samples, &prompt) {
+                        Ok(t) => {
+                            failed = 0;
+                            t
+                        }
+                        Err(_) => {
+                            failed += 1;
+                            if failed >= 3 {
+                                sh.status.lock().unwrap().note = Some("ตัวถอดเสียงไม่ตอบ — ซับสดหยุดชั่วคราว".into());
+                            }
+                            continue;
+                        }
+                    };
                     let text = unloop(&text);
                     let len = p.samples.len() as f64 / RATE as f64;
                     let now = sh.first.lock().unwrap().map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
@@ -485,6 +510,7 @@ impl Engine {
         {
             let sh = shared.clone();
             listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let setup = Arc::new(setup);
             threads.push(std::thread::spawn(move || feed(listener, sh, setup, t0)));
         }
         Ok(Engine { shared, port, threads, kids, server_pid })
@@ -505,6 +531,16 @@ impl Engine {
 
     pub fn status(&self) -> SubStatus {
         self.shared.status.lock().unwrap().clone()
+    }
+
+    /// The subtitles heard so far, cleared (a new live starts its own .srt).
+    pub fn take_cues(&self) -> Vec<Cue> {
+        std::mem::take(&mut *self.shared.cues.lock().unwrap())
+    }
+
+    #[cfg(test)]
+    pub fn server_pid(&self) -> u32 {
+        self.server_pid
     }
 
     /// Stops; returns the whole live's subtitles.
@@ -540,9 +576,36 @@ pub fn warm_up(pack: &std::path::Path) -> Result<(), String> {
     Ok(()) // `kids` dropped: the server is closed
 }
 
+/// What the picture should show, and what it shows: (text, look, w, h) and the drawn frame.
+type Key = (String, Look, u32, u32);
+
 /// Serves the subtitle picture to whichever encoder connects (a restarted encoder connects again).
-fn feed(listener: std::net::TcpListener, sh: Arc<Shared>, setup: Setup, t0: Instant) {
-    let mut cache: Option<(String, Look, u32, u32, Vec<u8>)> = None;
+/// Drawing happens on its own thread, so the pictures keep coming 10 a second while libass works,
+/// and a write that cannot go through for a second gives up, so stopping never waits on the encoder.
+fn feed(listener: std::net::TcpListener, sh: Arc<Shared>, setup: Arc<Setup>, t0: Instant) {
+    let want: Arc<Mutex<Option<Key>>> = Default::default();
+    let drawn: Arc<Mutex<Option<(Key, Arc<Vec<u8>>)>>> = Default::default();
+    let painter = {
+        let (sh, setup, want, drawn) = (sh.clone(), setup.clone(), want.clone(), drawn.clone());
+        std::thread::spawn(move || {
+            while !sh.stop.load(Ordering::Relaxed) {
+                let w = want.lock().unwrap().clone();
+                let done = drawn.lock().unwrap().as_ref().map(|(k, _)| k.clone());
+                match w {
+                    Some(k) if Some(&k) != done.as_ref() => {
+                        let (text, look, w, h) = &k;
+                        let frame = if text.is_empty() {
+                            vec![0u8; (*w * *h * 4) as usize]
+                        } else {
+                            draw(&setup, text, look, *w, *h).unwrap_or_else(|_| vec![0u8; (*w * *h * 4) as usize])
+                        };
+                        *drawn.lock().unwrap() = Some((k, Arc::new(frame)));
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(30)),
+                }
+            }
+        })
+    };
     while !sh.stop.load(Ordering::Relaxed) {
         let mut conn = match listener.accept() {
             Ok((s, _)) => s,
@@ -553,10 +616,11 @@ fn feed(listener: std::net::TcpListener, sh: Arc<Shared>, setup: Setup, t0: Inst
         };
         let _ = conn.set_nonblocking(false);
         let _ = conn.set_nodelay(true);
+        let _ = conn.set_write_timeout(Some(Duration::from_secs(1)));
         // the box size this encoder was started with: every frame must have exactly this size
         let Some((_, w, h, _)) = (setup.look)() else { continue };
-        let mut tick = 0u64;
-        let start = Instant::now();
+        let blank = Arc::new(vec![0u8; (w * h * 4) as usize]);
+        let (mut tick, start) = (0u64, Instant::now());
         while !sh.stop.load(Ordering::Relaxed) {
             let due = start + Duration::from_millis(100 * (tick + 1));
             if let Some(d) = due.checked_duration_since(Instant::now()) {
@@ -575,17 +639,18 @@ fn feed(listener: std::net::TcpListener, sh: Arc<Shared>, setup: Setup, t0: Inst
                 c.tick(now);
                 if sh.on.load(Ordering::Relaxed) { c.text() } else { String::new() }
             };
-            let stale = !matches!(&cache, Some((t, l, cw, chh, _)) if *t == text && *l == look && *cw == w && *chh == h);
-            if stale {
-                let frame = if text.is_empty() { vec![0u8; (w * h * 4) as usize] } else { draw(&setup, &text, &look, w, h).unwrap_or_else(|_| vec![0u8; (w * h * 4) as usize]) };
-                cache = Some((text, look, w, h, frame));
-            }
-            let frame = &cache.as_ref().unwrap().4;
-            if conn.write_all(frame).is_err() {
-                break; // the encoder ended or restarted: wait for the next one
+            *want.lock().unwrap() = Some((text, look, w, h));
+            // the newest drawn picture of this size (until a new one is drawn, the last one stays)
+            let frame = match drawn.lock().unwrap().as_ref() {
+                Some(((_, _, fw, fh), f)) if *fw == w && *fh == h => f.clone(),
+                _ => blank.clone(),
+            };
+            if conn.write_all(&frame).is_err() {
+                break; // the encoder ended, restarted, or stopped reading: wait for the next one
             }
         }
     }
+    let _ = painter.join();
 }
 
 /// The lines drawn by libass into a w x h RGBA picture.
@@ -697,6 +762,19 @@ mod tests {
     }
 
     #[test]
+    fn lines_stay_while_the_speaker_keeps_talking() {
+        // continuous speech: the next words come ~4 s later, but the voice never stopped
+        let mut c = Captions::new(30, 2);
+        c.add("สวัสดีครับ", 1.0);
+        for s in [2.0, 3.0, 4.0] {
+            c.heard(s);
+        }
+        assert!(!c.tick(5.5), "still talking 1.5 s ago");
+        assert_eq!(c.text(), "สวัสดีครับ");
+        assert!(c.tick(7.1), "3 s of real silence");
+    }
+
+    #[test]
     fn a_word_wider_than_the_box_is_broken_between_letters() {
         let mut c = Captions::new(6, 2);
         c.add("ประเทศไทยสวย", 1.0);
@@ -722,6 +800,40 @@ mod tests {
         // libass BorderStyle 4: outline kept, box drawn in BackColour (alpha 0x80 = half see-through)
         assert!(b.contains(",&H80000000,-1,0,0,0,100,100,0,0,4,"), "{b}");
         assert_eq!(caption_ass("", &look(0.5), 1600, 200).matches("Dialogue").count(), 0, "nothing to draw");
+    }
+
+    fn test_shared() -> Arc<Shared> {
+        Arc::new(Shared {
+            on: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            captions: Mutex::new(Captions::new(30, 2)),
+            status: Mutex::new(SubStatus::default()),
+            cues: Mutex::new(Vec::new()),
+            first: Mutex::new(None),
+        })
+    }
+
+    #[test]
+    fn the_feed_stops_even_when_the_encoder_stops_reading() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sh = test_shared();
+        let setup = Setup {
+            server: "x".into(), model: "x".into(), words: String::new(), ffmpeg: "x".into(),
+            fonts: Arc::new(Vec::new()), work: std::env::temp_dir(),
+            look: Arc::new(|| Some((Look { font: "Kanit".into(), px: 60, color: "#fff".into(), outline: "#000".into(), border: 9.0, box_color: "#000".into(), box_opacity: 0.0 }, 1600, 200, 2))),
+        };
+        let (sh2, t0) = (sh.clone(), Instant::now());
+        let th = std::thread::spawn(move || feed(listener, sh2, Arc::new(setup), t0));
+        // a reader that connects and then never reads: the socket fills up
+        let _stuck = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let asked = Instant::now();
+        sh.stop.store(true, Ordering::Relaxed);
+        th.join().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(3), "stopped in {:?}", asked.elapsed());
     }
 
     #[test]

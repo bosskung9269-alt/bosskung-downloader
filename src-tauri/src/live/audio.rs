@@ -70,6 +70,9 @@ pub fn tap_block(mic: &[f32], g: Gains) -> Vec<f32> {
     if g.mic_on { mic.to_vec() } else { vec![0.0; mic.len()] }
 }
 
+/// Where the microphone goes for the live subtitles; can be set while the sound runs.
+pub type Tap = Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<f32>>>>>;
+
 /// The microphones Windows knows (friendly names).
 pub fn input_devices() -> Vec<String> {
     let _ = wasapi::initialize_mta();
@@ -133,7 +136,7 @@ impl Audio {
         out: Option<Box<dyn Write + Send>>,
         gains: Arc<Mutex<Gains>>,
         on_levels: impl Fn(Levels) + Send + 'static,
-        tap: Option<std::sync::mpsc::Sender<Vec<f32>>>,
+        tap: Tap,
     ) -> Audio {
         let stop = Arc::new(AtomicBool::new(false));
         let (mq, dq): (Queue, Queue) = Default::default();
@@ -162,7 +165,7 @@ impl Audio {
                 let m = take(&mut mq.lock().unwrap(), TICK);
                 let d = take(&mut dq.lock().unwrap(), TICK);
                 let g = *gains.lock().unwrap();
-                if let Some(t) = &tap {
+                if let Some(t) = tap.lock().unwrap().as_ref() {
                     let _ = t.send(tap_block(&m, g));
                 }
                 let l = mix(&m, &d, g, &mut block);
@@ -256,7 +259,7 @@ mod live_check {
     fn live_audio_meters() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
-        let a = Audio::start(None, Some(Box::new(std::io::sink())), Arc::new(Mutex::new(Gains::default())), move |l| s.lock().unwrap().push(l), None);
+        let a = Audio::start(None, Some(Box::new(std::io::sink())), Arc::new(Mutex::new(Gains::default())), move |l| s.lock().unwrap().push(l), Default::default());
         std::thread::sleep(Duration::from_secs(3));
         a.stop();
         let v = seen.lock().unwrap();
