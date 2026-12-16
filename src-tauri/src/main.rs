@@ -432,6 +432,34 @@ fn live_start(config: live::config::LiveConfig, state: State<'_, AppState>) -> R
     state.live.start(c)
 }
 
+/// ซับสด on / off during a preview or a live (no restart).
+#[tauri::command]
+fn live_sub_toggle(on: bool, state: State<'_, AppState>) {
+    state.live.set_live_sub(on);
+}
+
+/// Bytes still to download for ซับสด (0 = ready).
+#[tauri::command]
+fn live_sub_missing() -> u64 {
+    stems::missing_files(&subtitle::live_files())
+}
+
+/// Downloads the ซับสด files; progress goes out as "live-sub-pack" (0..100).
+#[tauri::command]
+async fn live_sub_prepare(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pack = stems::ensure_files(subtitle::live_files(), &|pct| {
+            let _ = app.emit("live-sub-pack", pct);
+        })?;
+        // the card's first-use preparation happens now, not during a live
+        let _ = app.emit("live-sub-pack", 100.0);
+        live::livesub::warm_up(&pack)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A picture or a video for a ไลฟ์ layer.
 #[tauri::command]
 async fn live_pick_file(kind: String, app: tauri::AppHandle) -> Option<String> {
@@ -686,6 +714,9 @@ fn main() {
             live_stop,
             live_apply,
             live_pick_file,
+            live_sub_toggle,
+            live_sub_missing,
+            live_sub_prepare,
             live_gains,
             live_toggle,
             live_status,

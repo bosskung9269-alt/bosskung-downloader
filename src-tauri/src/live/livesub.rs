@@ -518,6 +518,28 @@ impl Engine {
     }
 }
 
+/// Runs the transcriber once after its files are downloaded: the graphics card prepares its
+/// programs on first use (about 15 s, measured), which must not happen during a live.
+pub fn warm_up(pack: &std::path::Path) -> Result<(), String> {
+    let kids = Kids::default();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let mut c = std::process::Command::new(pack.join(crate::subtitle::SERVER.0));
+    c.arg("-m").arg(pack.join(crate::subtitle::MODEL.0)).args(["-l", "th", "-bs", "1", "-nt", "--host", "127.0.0.1", "--port", &port.to_string()]);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    kids.spawn(&mut c).map_err(|e| format!("เปิดตัวถอดเสียงไม่ได้: {e}"))?;
+    let up = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if up.elapsed() > Duration::from_secs(180) {
+            return Err("ตัวถอดเสียงไม่ตอบ".into());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    for _ in 0..2 {
+        transcribe(port, &vec![0i16; RATE], "")?;
+    }
+    Ok(()) // `kids` dropped: the server is closed
+}
+
 /// Serves the subtitle picture to whichever encoder connects (a restarted encoder connects again).
 fn feed(listener: std::net::TcpListener, sh: Arc<Shared>, setup: Setup, t0: Instant) {
     let mut cache: Option<(String, Look, u32, u32, Vec<u8>)> = None;

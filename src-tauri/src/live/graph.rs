@@ -44,6 +44,8 @@ pub enum Input {
     File(String),
     Video(String),
     Color(String),
+    /// ซับสด: RGBA pictures of exactly the layer's box size, 10 a second, from this local port
+    SubFeed(u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,13 +151,22 @@ pub fn plan_from(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], p
                 g.push(format!("color=c=0x{hex}:s={bw}x{bh}:r=1[col{i}]"));
                 format!("[col{i}]")
             }
+            Input::SubFeed(port) => {
+                // stamped as they arrive: the pictures come at the speed Rust sends them
+                a.extend(["-thread_queue_size", "64", "-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"].map(String::from));
+                a.push(format!("{bw}x{bh}"));
+                a.extend(["-framerate", "10", "-i"].map(String::from));
+                a.push(format!("tcp://127.0.0.1:{port}"));
+                next += 1;
+                format!("[{}:v]", next - 1)
+            }
         };
         let cr = l.crop;
         if cr.l > 0.0 || cr.t > 0.0 || cr.r > 0.0 || cr.b > 0.0 {
             let (kw, kh) = (num(1.0 - cr.l - cr.r), num(1.0 - cr.t - cr.b));
             chain.push(format!("crop=iw*{kw}:ih*{kh}:iw*{}:ih*{}", num(cr.l), num(cr.t)));
         }
-        let see_through = matches!(r.input, Input::File(_)) || l.opacity < 1.0;
+        let see_through = matches!(r.input, Input::File(_) | Input::SubFeed(_)) || l.opacity < 1.0;
         if l.opacity < 1.0 {
             chain.push("format=rgba".into());
             chain.push(format!("colorchannelmixer=aa={}", num(l.opacity)));
@@ -163,7 +174,13 @@ pub fn plan_from(c: &LiveConfig, layers: &[Resolved], ports: &[(String, u16)], p
         // fit inside the layer's box keeping the picture's shape, centred in the box; even sizes only
         // (an odd size scrambles the colours once overlaid on the card)
         let fit = |s: &str| format!("{s}={bw}:{bh}:force_original_aspect_ratio=decrease:force_divisible_by=2");
-        if gpu && !see_through {
+        if matches!(r.input, Input::SubFeed(_)) && l.opacity >= 1.0 {
+            // already drawn at the box size: no scaling
+            chain.push("format=yuva420p".into());
+            if gpu {
+                chain.push("hwupload_cuda".into());
+            }
+        } else if gpu && !see_through {
             chain.push("format=yuv420p".into());
             chain.push("hwupload_cuda".into());
             chain.push(fit("scale_cuda"));
@@ -427,6 +444,20 @@ mod tests {
         let gif = Resolved { layer: layer("g", LayerKind::Image { path: "C:/x/logo.GIF".into() }, 0.0, 0.0, 0.2, 0.2), input: Input::File("C:/x/logo.GIF".into()) };
         let j = joined(&plan(&c, &[gif], &ports(&c), false));
         assert!(j.contains("-stream_loop -1 -re -i C:/x/logo.GIF") && !j.contains("-loop 1"), "{j}");
+    }
+
+    #[test]
+    fn the_live_subtitle_layer_reads_the_local_feed_at_its_box_size() {
+        let c = config(vec![dest("a", 1080, 60, false)]);
+        let sub = Resolved {
+            layer: layer("sub", LayerKind::Color { color: "#000000".into() }, 0.08, 0.78, 0.84, 0.16),
+            input: Input::SubFeed(45123),
+        };
+        let j = joined(&plan(&c, &[screen(), sub], &ports(&c), false));
+        // 0.84 x 3840 = 3226, 0.16 x 2160 = 346
+        assert!(j.contains("-use_wallclock_as_timestamps 1 -f rawvideo -pix_fmt rgba -s 3226x346 -framerate 10 -i tcp://127.0.0.1:45123"), "{j}");
+        assert!(j.contains("format=yuva420p,hwupload_cuda[L1]"), "see-through, uploaded as it is: {j}");
+        assert!(j.contains("[c0][L1]overlay_cuda"), "on top of the screen: {j}");
     }
 
     #[test]
