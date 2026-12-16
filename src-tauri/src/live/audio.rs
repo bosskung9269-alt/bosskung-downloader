@@ -64,6 +64,12 @@ pub fn take(q: &mut VecDeque<f32>, n: usize) -> Vec<f32> {
     v
 }
 
+/// What the live subtitles hear of one tick: the microphone as it was captured (volume does not
+/// matter to them), or silence while the mic is muted — muted words must never reach the screen.
+pub fn tap_block(mic: &[f32], g: Gains) -> Vec<f32> {
+    if g.mic_on { mic.to_vec() } else { vec![0.0; mic.len()] }
+}
+
 /// The microphones Windows knows (friendly names).
 pub fn input_devices() -> Vec<String> {
     let _ = wasapi::initialize_mta();
@@ -120,12 +126,14 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// `out` = the encoder's stdin, or None for meters only (preview).
+    /// `out` = the encoder's stdin, or None for meters only (preview); `tap` gets each tick of the
+    /// microphone for the live subtitles (see `tap_block`).
     pub fn start(
         mic: Option<String>,
         out: Option<Box<dyn Write + Send>>,
         gains: Arc<Mutex<Gains>>,
         on_levels: impl Fn(Levels) + Send + 'static,
+        tap: Option<std::sync::mpsc::Sender<Vec<f32>>>,
     ) -> Audio {
         let stop = Arc::new(AtomicBool::new(false));
         let (mq, dq): (Queue, Queue) = Default::default();
@@ -154,6 +162,9 @@ impl Audio {
                 let m = take(&mut mq.lock().unwrap(), TICK);
                 let d = take(&mut dq.lock().unwrap(), TICK);
                 let g = *gains.lock().unwrap();
+                if let Some(t) = &tap {
+                    let _ = t.send(tap_block(&m, g));
+                }
                 let l = mix(&m, &d, g, &mut block);
                 peak = Levels { mic: peak.mic.max(l.mic), desk: peak.desk.max(l.desk) };
                 if ticks % 5 == 0 {
@@ -191,6 +202,13 @@ mod tests {
         let l = mix(&[0.25, -0.25], &[0.5, 0.5], g, &mut out);
         assert_eq!(out, vec![0.5, -0.5]);
         assert_eq!(l, Levels { mic: 0.5, desk: 0.0 });
+    }
+
+    #[test]
+    fn subtitles_hear_the_mic_but_not_while_muted() {
+        let g = Gains { mic: 0.2, desk: 1.0, mic_on: true, desk_on: true };
+        assert_eq!(tap_block(&[0.5, -0.5], g), vec![0.5, -0.5], "volume does not change what is heard");
+        assert_eq!(tap_block(&[0.5, -0.5], Gains { mic_on: false, ..g }), vec![0.0, 0.0]);
     }
 
     #[test]
@@ -238,7 +256,7 @@ mod live_check {
     fn live_audio_meters() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
-        let a = Audio::start(None, Some(Box::new(std::io::sink())), Arc::new(Mutex::new(Gains::default())), move |l| s.lock().unwrap().push(l));
+        let a = Audio::start(None, Some(Box::new(std::io::sink())), Arc::new(Mutex::new(Gains::default())), move |l| s.lock().unwrap().push(l), None);
         std::thread::sleep(Duration::from_secs(3));
         a.stop();
         let v = seen.lock().unwrap();

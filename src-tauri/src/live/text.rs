@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// '#rrggbb' -> ASS '&H00BBGGRR'
-fn ass_color(hex: &str) -> String {
+pub(crate) fn ass_color(hex: &str) -> String {
     let h = hex.trim_start_matches('#');
     let h = if h.len() >= 6 { &h[..6] } else { "ffffff" };
     format!("&H00{}{}{}", &h[4..6], &h[2..4], &h[0..2]).to_uppercase()

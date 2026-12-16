@@ -326,6 +326,11 @@ impl Kids {
         Ok(child)
     }
 
+    /// Keeps a child started with `start`, so `kill_all` ends it too.
+    pub fn adopt(&self, child: Child) {
+        self.0.lock().unwrap().push(child);
+    }
+
     pub fn kill_all(&self) {
         for mut k in self.0.lock().unwrap().drain(..) {
             let _ = k.kill();
@@ -1000,6 +1005,7 @@ impl Live {
             if preview_only { None } else { Some(Box::new(slot.clone())) },
             self.gains.clone(),
             move |l: Levels| emit("live-levels", serde_json::to_value(l).unwrap()),
+            None,
         );
         let mut threads = Vec::new();
         let plan = graph::plan(&c, &[], &ports, preview_only);
