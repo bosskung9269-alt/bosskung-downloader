@@ -14,6 +14,7 @@ mod songid;
 mod stems;
 mod subtitle;
 mod burn;
+mod link;
 mod live;
 mod updater;
 
@@ -37,6 +38,23 @@ struct AppState {
     /// Kanit / Prompt from the page's files, for burning subtitles
     fonts: Arc<Vec<(String, Vec<u8>)>>,
     pasted: std::sync::atomic::AtomicU64,
+}
+
+/// A bosskung:// link the app was started with, kept until the page asks for it.
+#[derive(Default)]
+struct StartLink(std::sync::Mutex<Option<link::Link>>);
+
+#[tauri::command]
+fn take_link(start: State<'_, StartLink>) -> Option<link::Link> {
+    start.0.lock().unwrap().take()
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 #[derive(Serialize)]
@@ -666,10 +684,29 @@ fn open_in_explorer(path: String, create: Option<bool>) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        // first: a second copy started by a bosskung:// link hands it over and quits
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(StartLink::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             std::thread::spawn(register_toast_id);
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // the installer registers bosskung:// for release builds
+                #[cfg(debug_assertions)]
+                let _ = app.deep_link().register_all();
+                let first = app.deep_link().get_current().ok().flatten().unwrap_or_default();
+                *app.state::<StartLink>().0.lock().unwrap() = first.iter().find_map(|u| link::parse(u.as_str()));
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |e| {
+                    if let Some(l) = e.urls().iter().find_map(|u| link::parse(u.as_str())) {
+                        show_main(&handle);
+                        let _ = handle.emit("open-link", l);
+                    }
+                });
+            }
             let tools = Arc::new(RwLock::new(downloader::find_tools(app.path().resource_dir().ok())));
             let jobs = Manager::new(app.handle().clone(), tools.clone(), settings::load().concurrency as usize);
             let stems = stems::StemQueue::new(app.handle().clone(), tools.clone());
@@ -686,6 +723,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             fetch_info,
+            take_link,
             bg_start,
             up_start,
             up_cancel,

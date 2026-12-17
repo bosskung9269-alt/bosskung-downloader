@@ -2519,7 +2519,26 @@ document.addEventListener('keydown', (e) => {
 });
 
 listen('job', (e) => onJobEvent(e.payload));
-loadSettings();
+const settingsReady = loadSettings();
+
+// ---------- bosskung:// links from the YT Custom UI extension ----------
+// YouTube links (auto) start at once: "ดีที่สุด" or audio in the saved format.
+// Links from anywhere else only fill the box.
+let linkBusy = Promise.resolve();
+function openLink(l) {
+  linkBusy = linkBusy.then(async () => {
+    await settingsReady;
+    showPage('download');
+    $('url').value = l.url;
+    await fetchInfo();
+    if (!l.auto || !state.info || $('infoCard').classList.contains('hidden')) return;
+    const box = $('qualities');
+    select(l.audio ? box.lastElementChild : box.firstElementChild);
+    await startDownload();
+  }).catch(() => {});
+}
+listen('open-link', (e) => openLink(e.payload));
+invoke('take_link').then((l) => { if (l) openLink(l); }).catch(() => {});
 invoke('app_version').then((v) => { if (v) $('appVersion').textContent = 'v' + v; }).catch(() => {});
 checkTools().then((v) => { if (v) updateYtdlp(true, v); });
 setTimeout(() => checkAppUpdate(true), 3000);
