@@ -3,6 +3,7 @@
 mod bgremove;
 mod upscale;
 mod inpaint;
+mod cover;
 mod deps;
 mod downloader;
 mod formats;
