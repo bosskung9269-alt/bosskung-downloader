@@ -694,8 +694,8 @@ fn main() {
             std::thread::spawn(register_toast_id);
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
-                // the installer registers bosskung:// for release builds
-                #[cfg(debug_assertions)]
+                // our own installer doesn't know about bosskung://: point it at this exe
+                // on every start (HKCU\Software\Classes\bosskung; the uninstaller removes it)
                 let _ = app.deep_link().register_all();
                 let first = app.deep_link().get_current().ok().flatten().unwrap_or_default();
                 *app.state::<StartLink>().0.lock().unwrap() = first.iter().find_map(|u| link::parse(u.as_str()));
