@@ -15,12 +15,27 @@ function filterVoices(list, q, order) {
   return list.filter((v) => !n || norm(v.name).includes(n)).sort((a, b) => (b.fav - a.fav) || by(a, b));
 }
 
-function keyLabel(k) {
+const MAJOR = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const MINOR = ['Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+
+/** "G", "Am" … for { tonic: 0..11 (C..B), minor } */
+function keyName(k) {
+  return (k.minor ? MINOR : MAJOR)[((k.tonic % 12) + 12) % 12];
+}
+
+/** The key control's label: "G → A (+2)" when the song's key is known, else "ขึ้น 2 คีย์". */
+function keyText(songKey, k) {
   k = Math.round(Number(k) || 0);
-  if (!k) return 'คีย์เดิม';
-  const s = (k > 0 ? '+' : '−') + Math.abs(k);
-  if (Math.abs(k) === 12) return `${s} (${k > 0 ? 'สูงขึ้น' : 'ต่ำลง'} 1 ออกเตฟ)`;
-  return s;
+  const oct = Math.floor(Math.abs(k) / 12);
+  if (!songKey) {
+    if (!k) return 'คีย์เดิม';
+    return `${k > 0 ? 'ขึ้น' : 'ลง'} ${Math.abs(k)} คีย์` + (oct ? ` (${oct} ออกเตฟ)` : '');
+  }
+  const from = keyName(songKey);
+  if (!k) return `${from} (คีย์เดิม)`;
+  const to = keyName({ tonic: songKey.tonic + k, minor: songKey.minor });
+  const octText = oct ? ` ${k > 0 ? 'สูงขึ้น' : 'ต่ำลง'} ${oct} ออกเตฟ` : '';
+  return `${from} → ${to}${octText} (${k > 0 ? '+' : '−'}${Math.abs(k)})`;
 }
 
 function kindText(kind) {
@@ -64,7 +79,7 @@ function source(text) {
   return { value: t, link, title };
 }
 
-const api = { filterVoices, keyLabel, kindText, stageText, overall, source };
+const api = { filterVoices, keyName, keyText, kindText, stageText, overall, source };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -72,7 +87,7 @@ else root.Cover = api;
 // ---------- the page ----------
 if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   const C = window.Cover;
-  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null };
+  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: '' };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   async function coverRefresh() {
@@ -125,7 +140,8 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   function setKey(k) {
     k = Math.max(-24, Math.min(24, Math.round(Number(k) || 0)));
     $('cvKey').value = k;
-    $('cvKeyText').textContent = C.keyLabel(k);
+    $('cvKeyText').textContent = C.keyText(cv.songKey, k);
+    $('cvKeyNote').textContent = cv.keyNote;
   }
 
   function select(id) {
@@ -236,8 +252,24 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   };
 
   // ---------- the song ----------
+  let keySeq = 0;
+  async function findKey(s) {
+    const seq = ++keySeq;
+    cv.songKey = null;
+    cv.keyNote = !s ? '' : s.link ? 'รู้คีย์ของเพลงหลังโหลดเพลงจากลิงก์' : 'กำลังหาคีย์ของเพลง…';
+    setKey($('cvKey').value);
+    if (!s || s.link) return;
+    let k = null;
+    try { k = await invoke('cover_song_key', { path: s.value }); } catch (e) { k = null; }
+    if (seq !== keySeq) return; // another song was picked meanwhile
+    cv.songKey = k;
+    cv.keyNote = k ? 'หาคีย์ให้อัตโนมัติ อาจคลาดได้กับบางเพลง' : 'บอกคีย์ของเพลงนี้ไม่ได้';
+    setKey($('cvKey').value);
+  }
+
   function setSource(s) {
     cv.src = s;
+    findKey(s);
     $('cvSrc').classList.toggle('hidden', !s);
     $('cvDrop').classList.toggle('hidden', !!s);
     if (s) $('cvSrcName').textContent = s.link ? s.value : s.title || fileName(s.value);
@@ -267,7 +299,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
     const key = Number($('cvKey').value) || 0;
     const req = { source: cv.src.value, voice: v.id, key, title: cv.src.title || '' };
     const id = await invoke('cover_start', { req });
-    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, p: { state: 'queued' } });
+    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, p: { state: 'queued' } });
     renderJobs();
     setSource(null);
   };
@@ -283,7 +315,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       return `<div class="job cv-job${done ? ' done' : ''}${p.state === 'error' ? ' err' : ''}" data-id="${j.id}">
         <div class="job-body">
           <div class="job-title">${esc(p.title || j.title)}</div>
-          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}</div>
+          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${p.key ? ' · ' + esc(C.keyText(p.key, j.key)) : j.key ? ' · ' + esc(C.keyText(null, j.key)) : ''}</div>
           ${busy ? `<div class="bar"><div class="fill" style="width:${C.overall(p).toFixed(1)}%"></div></div>` : ''}
           <div class="job-status">${esc(C.stageText(p))}</div>
           ${done && p.cover ? `<audio controls preload="none" src="${esc(fileSrc(p.cover))}"></audio>` : ''}
@@ -312,7 +344,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
     const p = e.payload;
     const j = cv.jobs.get(p.id) || { id: p.id, title: '', voice: '', p: {} };
     // keep the title / voice once known; a later stage message may not repeat them
-    j.p = { ...p, title: p.title || j.p.title, voice: p.voice || j.p.voice };
+    j.p = { ...p, title: p.title || j.p.title, voice: p.voice || j.p.voice, key: p.key || j.p.key };
     cv.jobs.set(p.id, j);
     renderJobs();
     if (p.state === 'done') coverRefresh();

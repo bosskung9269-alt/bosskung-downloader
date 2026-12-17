@@ -24,6 +24,13 @@ pub const SHARED: [PackFile; 2] = [
 ];
 
 /// Everything a cover needs: แยกเสียง's 2-part model + runtime, and the two shared models.
+/// The key of a song file on this computer (first 4 minutes), for the key control.
+pub fn song_key(tools: &Tools, file: &Path) -> Result<Option<super::key::SongKey>, String> {
+    let sr = 22050;
+    let x = decode_mono(tools, file, sr, Some(240))?;
+    Ok(super::key::detect(&x, sr as usize))
+}
+
 /// Where finished covers go.
 pub fn out_dir() -> PathBuf {
     PathBuf::from(crate::settings::load().save_dir).join("AI Cover")
@@ -60,6 +67,8 @@ pub struct Progress {
     /// the finished song and the new vocals alone
     pub cover: Option<String>,
     pub vocals: Option<String>,
+    /// the song's key, once known (for the key control: "G → A")
+    pub key: Option<super::key::SongKey>,
 }
 
 fn stage(s: &str, pct: Option<f64>) -> Progress {
@@ -194,10 +203,18 @@ fn gpu_then_cpu<T>(mut f: impl FnMut(Device) -> Result<T, String>) -> Result<T, 
 
 /// 16 kHz mono float samples of any audio file.
 fn decode16(tools: &Tools, file: &Path) -> Result<Vec<f32>, String> {
-    let out = stems::ffmpeg(tools)?
-        .args(["-v", "error", "-i"])
-        .arg(file)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+    decode_mono(tools, file, 16000, None)
+}
+
+/// Mono float samples at `sr`, at most `max_secs` of them.
+fn decode_mono(tools: &Tools, file: &Path, sr: u32, max_secs: Option<u32>) -> Result<Vec<f32>, String> {
+    let mut c = stems::ffmpeg(tools)?;
+    c.args(["-v", "error", "-i"]).arg(file);
+    if let Some(t) = max_secs {
+        c.args(["-t", &t.to_string()]);
+    }
+    let out = c
+        .args(["-vn", "-ac", "1", "-ar", &sr.to_string(), "-f", "f32le", "-"])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -241,12 +258,16 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
     } else {
         req.title.clone()
     };
-    let base = |s: &str| Progress { title: Some(title.clone()), voice: Some(meta.name.clone()), ..stage(s, None) };
-    report(base("decoding"));
+    report(Progress { title: Some(title.clone()), voice: Some(meta.name.clone()), ..stage("decoding", None) });
     let (l, r) = stems::decode(tools, &input)?;
     if l.len() < stems::dsp::SAMPLE_RATE as usize {
         return Err("ไฟล์นี้ไม่มีเสียง หรือสั้นเกินไป".into());
     }
+    let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) * 0.5).collect();
+    let song_key = super::key::detect(&mono, stems::dsp::SAMPLE_RATE as usize);
+    drop(mono);
+    let base = |s: &str| Progress { title: Some(title.clone()), voice: Some(meta.name.clone()), key: song_key, ..stage(s, None) };
+    report(base("decoding"));
 
     // 2) vocals / music
     let outputs = Mode::Two.outputs();
@@ -328,6 +349,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
     library::used(root, &req.voice, req.key, ok.then_some(sample.as_path()));
 
     Ok(Progress {
+        key: song_key,
         state: "done".into(),
         percent: Some(100.0),
         title: Some(title),

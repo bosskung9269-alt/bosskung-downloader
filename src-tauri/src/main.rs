@@ -494,6 +494,15 @@ fn cover_start(req: cover::job::CoverRequest, state: State<'_, AppState>) -> u64
     state.cover.start(req)
 }
 
+/// The key of a song file (None when it can't be told), shown on the key control.
+#[tauri::command]
+async fn cover_song_key(path: String, state: State<'_, AppState>) -> Result<Option<cover::key::SongKey>, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || cover::job::song_key(&tools, std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn cover_cancel(id: u64, state: State<'_, AppState>) {
     state.cover.cancel(id)
@@ -792,6 +801,7 @@ fn main() {
             cover_missing,
             cover_start,
             cover_cancel,
+            cover_song_key,
             voices_list,
             voice_import,
             voice_update,

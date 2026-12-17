@@ -3,6 +3,7 @@
 pub mod dsp;
 pub mod engine;
 pub mod job;
+pub mod key;
 pub mod library;
 pub mod pth;
 pub mod voice;

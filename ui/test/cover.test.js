@@ -18,14 +18,6 @@ test('sorting: favourites first, then by the chosen order', () => {
   assert.deepStrictEqual(C.filterVoices(all, '', 'name').map((x) => x.id), ['c', 'b', 'a']);
 });
 
-test('key labels say which way and how far', () => {
-  assert.strictEqual(C.keyLabel(0), 'คีย์เดิม');
-  assert.strictEqual(C.keyLabel(12), '+12 (สูงขึ้น 1 ออกเตฟ)');
-  assert.strictEqual(C.keyLabel(-12), '−12 (ต่ำลง 1 ออกเตฟ)');
-  assert.strictEqual(C.keyLabel(3), '+3');
-  assert.strictEqual(C.keyLabel(-5), '−5');
-});
-
 test('voice kind reads as version and sample rate', () => {
   assert.strictEqual(C.kindText('v2-40k'), 'RVC v2 · 40k');
   assert.strictEqual(C.kindText(''), 'RVC');
@@ -62,4 +54,24 @@ test('a source is a link or a path, and gets a title', () => {
   assert.deepStrictEqual(C.source(' https://youtu.be/x '), { value: 'https://youtu.be/x', link: true, title: '' });
   assert.deepStrictEqual(C.source('C:\\เพลง\\รักเธอ.mp3'), { value: 'C:\\เพลง\\รักเธอ.mp3', link: false, title: 'รักเธอ' });
   assert.strictEqual(C.source('   '), null);
+});
+
+test('key names: major with flats except F#, minor with the usual spelling', () => {
+  assert.deepStrictEqual([0, 1, 3, 6, 7, 8, 10].map((t) => C.keyName({ tonic: t, minor: false })), ['C', 'Db', 'Eb', 'F#', 'G', 'Ab', 'Bb']);
+  assert.deepStrictEqual([1, 3, 8, 9, 10].map((t) => C.keyName({ tonic: t, minor: true })), ['C#m', 'Ebm', 'G#m', 'Am', 'Bbm']);
+});
+
+test('the key control names the song key and the new one', () => {
+  const G = { tonic: 7, minor: false };
+  assert.strictEqual(C.keyText(G, 0), 'G (คีย์เดิม)');
+  assert.strictEqual(C.keyText(G, 2), 'G → A (+2)');
+  assert.strictEqual(C.keyText(G, -3), 'G → E (−3)');
+  assert.strictEqual(C.keyText(G, 5), 'G → C (+5)');
+  assert.strictEqual(C.keyText(G, 12), 'G → G สูงขึ้น 1 ออกเตฟ (+12)');
+  assert.strictEqual(C.keyText(G, -14), 'G → F ต่ำลง 1 ออกเตฟ (−14)');
+  assert.strictEqual(C.keyText({ tonic: 9, minor: true }, 3), 'Am → Cm (+3)');
+  // unknown key: just how far
+  assert.strictEqual(C.keyText(null, 0), 'คีย์เดิม');
+  assert.strictEqual(C.keyText(null, 2), 'ขึ้น 2 คีย์');
+  assert.strictEqual(C.keyText(null, -12), 'ลง 12 คีย์ (1 ออกเตฟ)');
 });

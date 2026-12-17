@@ -822,7 +822,7 @@ button.link:hover { text-decoration: underline; background: none; }
 .cv-song .note-bar { margin: 0; height: 100%; box-sizing: border-box; }
 .cv-key { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0 4px; }
 .cv-key input[type="range"] { width: 240px; accent-color: var(--accent2); }
-.cv-key b { min-width: 150px; }
+.cv-key b { min-width: 150px; white-space: nowrap; }
 .cv-key-quick { display: flex; gap: 6px; margin-left: auto; }
 .cv-job { align-items: flex-start; }
 .cv-job audio { width: 100%; margin-top: 8px; height: 36px; }
@@ -839,3 +839,4 @@ button.link:hover { text-decoration: underline; background: none; }
 .cv-dialog-btns { display: flex; gap: 8px; margin-top: 18px; }
 .cv-dialog-btns .grow { flex: 1; }
 @media (max-width: 860px) { .cv-make { grid-template-columns: 1fr; } .cv-key-quick { margin-left: 0; } }
+.cv-key-note { font-size: 12px; }

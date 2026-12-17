@@ -3774,6 +3774,7 @@ function devStub() {
           coverVoices.push(v); return { ...v };
         }
         if (cmd === 'cover_pick') return args.kind === 'pth' ? 'C:\\Models\\MyVoice_e300.pth' : args.kind === 'image' ? 'C:\\Pics\\me.png' : 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
+        if (cmd === 'cover_song_key') return /ไม่รู้คีย์/.test(args.path) ? null : { tonic: 7, minor: false, confidence: 0.2 };
         if (cmd === 'cover_missing') return coverPack ? 0 : 560 << 20;
         if (cmd === 'cover_cancel') { stopped.add('c' + args.id); return; }
         if (cmd === 'cover_start') {
@@ -3786,7 +3787,7 @@ function devStub() {
             for (const [st, n] of steps) {
               for (let i = 0; i <= (n || 0); i += 25) {
                 if (stopped.has('c' + id)) { fire({ state: 'cancelled' }); return; }
-                fire({ state: st, percent: n ? i : null, device: st === 'separating' ? 'Gpu' : null, title: 'เพลงตัวอย่าง', voice: v.name });
+                fire({ state: st, percent: n ? i : null, device: st === 'separating' ? 'Gpu' : null, title: 'เพลงตัวอย่าง', voice: v.name, key: st === 'pack' || st === 'fetching' ? null : { tonic: 9, minor: true } });
                 await new Promise((r) => setTimeout(r, 120));
               }
             }
