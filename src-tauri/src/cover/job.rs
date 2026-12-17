@@ -134,7 +134,7 @@ impl CoverQueue {
                     emit(&app2, p)
                 };
                 let temp = std::env::temp_dir().join(format!("bosskung-cover-{}-{id}", std::process::id()));
-                let r = run(&tools, &req, &mut loaded, &report, &stop, &temp);
+                let r = run(&tools, &req, &mut loaded, &report, &stop, &temp, &out_dir(), &library::root());
                 let _ = std::fs::remove_dir_all(&temp);
                 let mut done = match r {
                     Ok(p) => p,
@@ -215,10 +215,10 @@ fn write_wav(path: &Path, samples: &[f32], sr: u32) -> Result<(), String> {
     w.finalize().map_err(|e| e.to_string())
 }
 
-fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(Progress), stop: &dyn Fn() -> bool, temp: &Path) -> Result<Progress, String> {
-    let root = library::root();
-    let meta = library::read_meta(&root, &req.voice)?;
-    let vdir = library::dir(&root, &req.voice).ok_or("ไม่พบเสียงนี้")?;
+#[allow(clippy::too_many_arguments)]
+fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(Progress), stop: &dyn Fn() -> bool, temp: &Path, dir: &Path, root: &Path) -> Result<Progress, String> {
+    let meta = library::read_meta(root, &req.voice)?;
+    let vdir = library::dir(root, &req.voice).ok_or("ไม่พบเสียงนี้")?;
     let pack = stems::ensure_files(files(), &|p| report(stage("pack", Some(p))))?;
     if stop() {
         return Err(CANCELLED.into());
@@ -304,15 +304,14 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
     report(base("mixing"));
     let vocals_wav = temp.join("new_vocals.wav");
     write_wav(&vocals_wav, &sung, sr as u32)?;
-    let dir = out_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
     let name = stems::safe_file_name(&format!("{title} (AI Cover - {})", meta.name));
-    let cover = stems::unique_file(&dir, &name, "mp3");
+    let cover = stems::unique_file(dir, &name, "mp3");
     let st = stems::ffmpeg(tools)?.args(mix_args(&wavs[1], &vocals_wav, &cover)).status().map_err(|e| e.to_string())?;
     if !st.success() {
         return Err("รวมเสียงร้องกับดนตรีไม่สำเร็จ".into());
     }
-    let vocals = stems::unique_file(&dir, &stems::safe_file_name(&format!("{title} (เสียงร้อง AI - {})", meta.name)), "wav");
+    let vocals = stems::unique_file(dir, &stems::safe_file_name(&format!("{title} (เสียงร้อง AI - {})", meta.name)), "wav");
     std::fs::copy(&vocals_wav, &vocals).map_err(|e| e.to_string())?;
 
     // a 20 s sample for the voice card, from where the singing starts
@@ -326,7 +325,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    library::used(&root, &req.voice, req.key, ok.then_some(sample.as_path()));
+    library::used(root, &req.voice, req.key, ok.then_some(sample.as_path()));
 
     Ok(Progress {
         state: "done".into(),
@@ -361,6 +360,41 @@ mod tests {
         assert!(f.contains("pan=stereo|c0=c0|c1=c0") && f.contains("amix=inputs=2:duration=first:normalize=0"));
         assert_eq!(a.last().unwrap(), "out.mp3");
         assert_eq!(&a[3..7], ["-i", "m.wav", "-i", "v.wav"]);
+    }
+
+    /// The whole job on a real song: BK_PACK (all pack files), BK_PTH (an RVC .pth), BK_SONG.
+    /// Writes into a temp folder and prints where.
+    #[test]
+    #[ignore]
+    fn cover_a_song() {
+        let pack = std::env::var("BK_PACK").unwrap();
+        let tmp = std::env::temp_dir().join(format!("bk-cover-e2e-{}", std::process::id()));
+        let root = tmp.join("voices");
+        let out = tmp.join("out");
+        let card = library::import(&root, Path::new(&std::env::var("BK_PTH").unwrap()), "ทดสอบ", None).unwrap();
+        let mut tools = crate::downloader::find_tools(None);
+        if let Ok(d) = std::env::var("BK_FFMPEG_DIR") {
+            tools.ffmpeg_dir = Some(PathBuf::from(d));
+        }
+        std::env::set_var("BK_PACK", &pack);
+        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key: 0.0, title: String::new() };
+        let mut loaded = Loaded::default();
+        let t0 = std::time::Instant::now();
+        let last = std::sync::Mutex::new(String::new());
+        let report = |p: Progress| {
+            let s = format!("{} {:?} {:?}", p.state, p.percent.map(|x| x as i64), p.device);
+            let mut l = last.lock().unwrap();
+            if p.state != l.split(' ').next().unwrap_or("") {
+                eprintln!("  {:>6.1}s {s}", t0.elapsed().as_secs_f32());
+            }
+            *l = s;
+        };
+        let done = run(&tools, &req, &mut loaded, &report, &|| false, &tmp.join("work"), &out, &root).unwrap();
+        eprintln!("done in {:?}: {:?} / {:?}", t0.elapsed(), done.cover, done.vocals);
+        let m = library::read_meta(&root, &card.meta.id).unwrap();
+        assert_eq!(m.uses, 1);
+        assert!(!m.sample.is_empty());
+        assert!(Path::new(done.cover.as_ref().unwrap()).metadata().unwrap().len() > 10_000);
     }
 
     #[test]

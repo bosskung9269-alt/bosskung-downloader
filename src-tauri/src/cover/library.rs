@@ -120,8 +120,13 @@ pub fn set_image(root: &Path, m: &mut Meta, picture: &Path) -> Result<(), String
 
 /// Imports a .pth as a new voice.
 pub fn import(root: &Path, pth_file: &Path, name: &str, picture: Option<&Path>) -> Result<Card, String> {
-    let id = format!("v{}-{:04x}", now(), std::process::id() as u16 ^ (now() as u16).rotate_left(7));
-    let d = dir(root, &id).unwrap();
+    // a new folder every time, even for two imports in the same second
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let mut id = format!("v{}-{:08x}", now(), nanos ^ std::process::id());
+    while root.join(&id).exists() {
+        id.push('x');
+    }
+    let d = dir(root, &id).ok_or("ชื่อโฟลเดอร์เสียงยาวเกินไป")?;
     let r = (|| {
         let t = super::voice::import(pth_file, &d)?;
         let mut m = Meta {

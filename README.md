@@ -25,6 +25,8 @@
 | `src-tauri/src/live/` | ไลฟ์: ค่าตั้ง + stream key เข้ารหัส DPAPI (`config.rs`), คำสั่ง ffmpeg ตัวหลัก/ตัวส่งต่อ (`graph.rs`), เสียงไมค์ + ในเครื่อง WASAPI (`audio.rs`), รายการอุปกรณ์ (`devices.rs`), เซสชันพรีวิว/ไลฟ์ ต่อใหม่แยกช่อง (`session.rs`), ทดสอบเน็ต (`net.rs`) |
 | `src-tauri/src/live/livesub.rs` | ซับสด: whisper-server ค้างโมเดล ตัดเสียงไมค์ตามจังหวะหยุด ถอดทีละชิ้น จัดบรรทัดไทย วาดด้วย libass ส่งภาพให้ตัวเข้ารหัสทาง localhost และเขียน .srt ตอนจบไลฟ์ |
 | `ui/live.js` | ไลฟ์: ตัวช่วยของหน้าแท็บ (แพลตฟอร์ม กล่องกล้อง ข้อความสถานะ) เทสต์ `node --test ui/test/live.test.js` |
+| `src-tauri/src/cover/` | AI Cover: อ่านโมเดลเสียง RVC (.pth) โดยไม่ใช้ Python (`pth.rs`, ไม่รันโค้ดในไฟล์), เลือกแบบโมเดลที่ฝังในโปรแกรมแล้วเขียน `voice.bin` (`voice.rs`), ContentVec + RMVPE + เสียง บน ONNX Runtime (`engine.rs`, `dsp.rs`), คลังเสียงใน `%APPDATA%\BossKung Downloader\voices` (`library.rs`), คิวงาน แยกเสียงร้อง → ร้องใหม่ → รวมกับดนตรี (`job.rs`) |
+| `tools/rvc/export_pack.py` | สร้างไฟล์โมเดล AI Cover จาก RVC ทางการ (ContentVec, RMVPE, แบบโมเดลเสียง 6 แบบใน `src-tauri/assets/rvc/`) ตรวจกับ PyTorch ทุกไฟล์ |
 | `src-tauri/src/link.rs` | อ่านลิงก์ `bosskung://download?url=…&mode=video\|audio` จาก Extension YT Custom UI: ลิงก์ YouTube เริ่มโหลดทันที ลิงก์เว็บอื่นแค่ใส่ในช่อง |
 | `src-tauri/src/main.rs` | คำสั่งที่หน้าจอเรียกใช้ |
 | `ui/` | หน้าจอ (เปิด `ui/index.html` ผ่านเว็บเซิร์ฟเวอร์ได้เลย จะใช้ข้อมูลตัวอย่างแทน) |
