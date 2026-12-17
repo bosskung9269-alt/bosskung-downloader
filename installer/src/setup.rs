@@ -301,7 +301,7 @@ pub fn uninstall(dir: &Path, remove_settings: bool) -> Result<(), String> {
         }
     }
     // the AI models the app downloads on first use (models\: แยกเสียง, ตัดพื้นหลัง), only its known files
-    for f in ["onnxruntime.dll", "DirectML.dll", "htdemucs.onnx", "htdemucs_6s.onnx", "isnet-general-use.onnx", "birefnet-lite-fp16.onnx", "esrgan-general-x4.onnx", "esrgan-anime-x4.onnx", "lama-inpaint.onnx", "whisper-cli-vk.exe", "whisper-server-vk.exe", "ggml-th-large-v3-q5_0.bin"] {
+    for f in ["onnxruntime.dll", "DirectML.dll", "htdemucs.onnx", "htdemucs_6s.onnx", "isnet-general-use.onnx", "birefnet-lite-fp16.onnx", "esrgan-general-x4.onnx", "esrgan-anime-x4.onnx", "lama-inpaint.onnx", "whisper-cli-vk.exe", "whisper-server-vk.exe", "ggml-th-large-v3-q5_0.bin", "contentvec.onnx", "rmvpe.onnx"] {
         let p = dir.join("models").join(f);
         let _ = fs::remove_file(&p);
         let _ = fs::remove_file(p.with_file_name(format!("{f}.part")));
