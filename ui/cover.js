@@ -87,7 +87,8 @@ else root.Cover = api;
 // ---------- the page ----------
 if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   const C = window.Cover;
-  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: '' };
+  const NO_SONG = 'เลือกไฟล์เพลงก่อน แล้วจะบอกชื่อคีย์ให้ (เช่น G → A)';
+  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   async function coverRefresh() {
@@ -256,7 +257,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   async function findKey(s) {
     const seq = ++keySeq;
     cv.songKey = null;
-    cv.keyNote = !s ? '' : s.link ? 'รู้คีย์ของเพลงหลังโหลดเพลงจากลิงก์' : 'กำลังหาคีย์ของเพลง…';
+    cv.keyNote = !s ? NO_SONG : s.link ? 'รู้คีย์ของเพลงหลังโหลดเพลงจากลิงก์' : 'กำลังหาคีย์ของเพลง…';
     setKey($('cvKey').value);
     if (!s || s.link) return;
     let k = null;
