@@ -34,6 +34,7 @@ struct AppState {
     up: upscale::UpQueue,
     ip: Arc<inpaint::Eraser>,
     sub: subtitle::SubQueue,
+    cover: cover::job::CoverQueue,
     burner: burn::Burner,
     live: live::session::Live,
     /// Kanit / Prompt from the page's files, for burning subtitles
@@ -480,6 +481,64 @@ async fn live_sub_prepare(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// A picture or a video for a ไลฟ์ layer.
+// ---------- AI Cover ----------
+
+/// Bytes still to download before a cover can run (0 = ready).
+#[tauri::command]
+fn cover_missing() -> u64 {
+    stems::missing_files(&cover::job::files())
+}
+
+#[tauri::command]
+fn cover_start(req: cover::job::CoverRequest, state: State<'_, AppState>) -> u64 {
+    state.cover.start(req)
+}
+
+#[tauri::command]
+fn cover_cancel(id: u64, state: State<'_, AppState>) {
+    state.cover.cancel(id)
+}
+
+#[tauri::command]
+fn voices_list() -> Vec<cover::library::Card> {
+    cover::library::list(&cover::library::root())
+}
+
+#[tauri::command]
+async fn voice_import(pth: String, name: String, image: Option<String>) -> Result<cover::library::Card, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cover::library::import(&cover::library::root(), std::path::Path::new(&pth), &name, image.as_deref().map(std::path::Path::new))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn voice_update(id: String, name: Option<String>, fav: Option<bool>, image: Option<String>) -> Result<cover::library::Card, String> {
+    cover::library::update(&cover::library::root(), &id, name, fav, image.as_deref().map(std::path::Path::new))
+}
+
+#[tauri::command]
+fn voice_delete(id: String) -> Result<(), String> {
+    cover::library::delete(&cover::library::root(), &id)
+}
+
+/// File pickers for the AI Cover tab: "pth" (voice model), "image", "song".
+#[tauri::command]
+async fn cover_pick(kind: String, app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (label, ext): (&str, &[&str]) = match kind.as_str() {
+        "pth" => ("โมเดลเสียง RVC", &["pth"]),
+        "image" => ("รูปภาพ", &cover::library::IMAGE_TYPES),
+        _ => ("เพลง / วิดีโอ", &["mp3", "wav", "m4a", "flac", "ogg", "opus", "aac", "mp4", "mkv", "mov", "webm"]),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().add_filter(label, ext).pick_file(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten()).await.ok().flatten()
+}
+
 #[tauri::command]
 async fn live_pick_file(kind: String, app: tauri::AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
@@ -715,16 +774,29 @@ fn main() {
             let up = upscale::UpQueue::new(app.handle().clone());
             let ip = Arc::new(inpaint::Eraser::new());
             let sub = subtitle::SubQueue::new(app.handle().clone(), tools.clone());
+            let cover = cover::job::CoverQueue::new(app.handle().clone(), tools.clone());
+            // voice pictures / samples, and finished covers, play in the page
+            let _ = std::fs::create_dir_all(cover::library::root());
+            let _ = app.asset_protocol_scope().allow_directory(cover::library::root(), true);
+            let _ = app.asset_protocol_scope().allow_directory(cover::job::out_dir(), false);
             let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
             let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
             let live = live::session::Live::new(app.handle().clone(), tools.clone(), fonts.clone());
-            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, burner: burn::Burner::new(), live, fonts, pasted: Default::default() });
+            app.manage(AppState { tools, jobs, presence: presence::Presence::start(), stems, bg, up, ip, sub, cover, burner: burn::Burner::new(), live, fonts, pasted: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             fetch_info,
             take_link,
+            cover_missing,
+            cover_start,
+            cover_cancel,
+            voices_list,
+            voice_import,
+            voice_update,
+            voice_delete,
+            cover_pick,
             bg_start,
             up_start,
             up_cancel,

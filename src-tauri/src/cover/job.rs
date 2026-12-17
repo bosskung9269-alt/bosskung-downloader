@@ -1,0 +1,373 @@
+//! An AI Cover job: song (link or file) -> vocals + music (แยกเสียง's model) -> vocals sung
+//! by the chosen voice -> mixed back over the music. One job at a time (it takes the whole
+//! graphics card). Files go to "<save folder>\AI Cover".
+
+use super::engine::{self, Shared, Voice};
+use super::library;
+use super::voice::Template;
+use super::CANCELLED;
+use crate::downloader::Tools;
+use crate::stems::{self, engine::Device, Mode, PackFile};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter};
+
+/// ContentVec (fairseq hubert_base → ONNX, weights stored fp16) and RMVPE (mel inside the
+/// graph, weights fp16), both from RVC's official release (MIT). Built by tools/rvc/export_pack.py.
+pub const SHARED: [PackFile; 2] = [
+    ("contentvec.onnx", 189_547_944, "70fddc3a2613b8fd061c8ce982a337d94047e552c3356a3f9432989eec7a401e"),
+    ("rmvpe.onnx", 183_196_145, "276f78c0fc879d24f3517d71cd03af8b229508906a190e35bec4d9f7fd9d5c0c"),
+];
+
+/// Everything a cover needs: แยกเสียง's 2-part model + runtime, and the two shared models.
+/// Where finished covers go.
+pub fn out_dir() -> PathBuf {
+    PathBuf::from(crate::settings::load().save_dir).join("AI Cover")
+}
+
+pub fn files() -> Vec<PackFile> {
+    let mut v = stems::needed(Mode::Two);
+    v.extend(SHARED);
+    v
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CoverRequest {
+    /// a link (downloaded first) or a file on this computer
+    pub source: String,
+    pub voice: String,
+    /// semitones
+    #[serde(default)]
+    pub key: f32,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Progress {
+    pub id: u64,
+    /// queued | pack | fetching | decoding | separating | content | pitch | voice | mixing | done | error | cancelled
+    pub state: String,
+    pub percent: Option<f64>,
+    pub device: Option<Device>,
+    pub message: Option<String>,
+    pub title: Option<String>,
+    pub voice: Option<String>,
+    /// the finished song and the new vocals alone
+    pub cover: Option<String>,
+    pub vocals: Option<String>,
+}
+
+fn stage(s: &str, pct: Option<f64>) -> Progress {
+    Progress { state: s.into(), percent: pct.map(|p| p.clamp(0.0, 100.0)), ..Default::default() }
+}
+
+/// Root-mean-square level.
+pub fn rms(x: &[f32]) -> f32 {
+    if x.is_empty() {
+        return 0.0;
+    }
+    (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt() as f32
+}
+
+/// Gain that brings the new vocals to the original vocals' level (never more than ×4, so a
+/// near-silent result isn't pumped into noise).
+pub fn level_gain(original: f32, new: f32) -> f32 {
+    if new <= 1e-6 || original <= 1e-6 {
+        return 1.0;
+    }
+    (original / new).clamp(0.25, 4.0)
+}
+
+/// ffmpeg arguments: music (44.1 kHz stereo wav) + vocals (mono, voice rate) -> mp3.
+pub fn mix_args(music: &Path, vocals: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-v".into(), "error".into(), "-y".into(),
+        "-i".into(), music.to_string_lossy().into_owned(),
+        "-i".into(), vocals.to_string_lossy().into_owned(),
+        "-filter_complex".into(),
+        "[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v];[0:a][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[m]".into(),
+        "-map".into(), "[m]".into(),
+        "-c:a".into(), "libmp3lame".into(), "-b:a".into(), "320k".into(),
+        out.to_string_lossy().into_owned(),
+    ]
+}
+
+pub struct CoverQueue {
+    tx: Mutex<Sender<(u64, CoverRequest)>>,
+    next: AtomicU64,
+    cancelled: Arc<Mutex<HashSet<u64>>>,
+    app: AppHandle,
+}
+
+fn emit(app: &AppHandle, p: Progress) {
+    let _ = app.emit("cover-job", p);
+}
+
+/// Models kept loaded between jobs.
+#[derive(Default)]
+struct Loaded {
+    stems: Option<stems::engine::Engine>,
+    shared: Option<Shared>,
+    voice: Option<(String, Voice)>,
+}
+
+impl CoverQueue {
+    pub fn new(app: AppHandle, tools: Arc<std::sync::RwLock<Tools>>) -> Self {
+        let (tx, rx) = channel::<(u64, CoverRequest)>();
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let (c2, app2) = (cancelled.clone(), app.clone());
+        std::thread::spawn(move || {
+            let mut loaded = Loaded::default();
+            for (id, req) in rx {
+                if c2.lock().unwrap().contains(&id) {
+                    continue;
+                }
+                let tools = tools.read().unwrap().clone();
+                let stop = || c2.lock().unwrap().contains(&id);
+                let report = |mut p: Progress| {
+                    p.id = id;
+                    emit(&app2, p)
+                };
+                let temp = std::env::temp_dir().join(format!("bosskung-cover-{}-{id}", std::process::id()));
+                let r = run(&tools, &req, &mut loaded, &report, &stop, &temp);
+                let _ = std::fs::remove_dir_all(&temp);
+                let mut done = match r {
+                    Ok(p) => p,
+                    Err(e) if e == CANCELLED => stage("cancelled", None),
+                    Err(e) => Progress { state: "error".into(), message: Some(e), ..Default::default() },
+                };
+                done.id = id;
+                if done.title.is_none() && !req.title.is_empty() {
+                    done.title = Some(req.title.clone());
+                }
+                if let Some(parent) = done.cover.as_deref().and_then(|c| Path::new(c).parent()) {
+                    // the save folder may have changed since start: let the page play from it
+                    use tauri::Manager as _;
+                    let _ = app2.asset_protocol_scope().allow_directory(parent, false);
+                }
+                notify(&app2, &done);
+                emit(&app2, done);
+            }
+        });
+        CoverQueue { tx: Mutex::new(tx), next: AtomicU64::new(1), cancelled, app }
+    }
+
+    pub fn start(&self, req: CoverRequest) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        emit(&self.app, Progress { id, state: "queued".into(), ..Default::default() });
+        let _ = self.tx.lock().unwrap().send((id, req));
+        id
+    }
+
+    pub fn cancel(&self, id: u64) {
+        self.cancelled.lock().unwrap().insert(id);
+    }
+}
+
+fn notify(app: &AppHandle, p: &Progress) {
+    use tauri::Manager as _;
+    use tauri_plugin_notification::NotificationExt;
+    let name = p.title.clone().unwrap_or_default();
+    let (head, body) = match p.state.as_str() {
+        "done" => ("AI Cover เสร็จแล้ว", format!("{name} — ฟังได้ในแท็บ AI Cover")),
+        "error" => ("AI Cover ไม่สำเร็จ", format!("{name} — {}", p.message.clone().unwrap_or_default())),
+        _ => return,
+    };
+    if !crate::settings::load().notify || app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
+        return;
+    }
+    let _ = app.notification().builder().title(head).body(body).show();
+}
+
+/// `f` on the graphics card; if that fails (driver, memory) once more on the processor.
+fn gpu_then_cpu<T>(mut f: impl FnMut(Device) -> Result<T, String>) -> Result<T, String> {
+    match f(Device::Gpu) {
+        Err(e) if e != CANCELLED => f(Device::Cpu),
+        r => r,
+    }
+}
+
+/// 16 kHz mono float samples of any audio file.
+fn decode16(tools: &Tools, file: &Path) -> Result<Vec<f32>, String> {
+    let out = stems::ffmpeg(tools)?
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("อ่านเสียงร้องไม่ได้".into());
+    }
+    Ok(out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())
+}
+
+fn write_wav(path: &Path, samples: &[f32], sr: u32) -> Result<(), String> {
+    let spec = hound::WavSpec { channels: 1, sample_rate: sr, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| format!("เขียนไฟล์ไม่ได้: {e}"))?;
+    for s in samples {
+        w.write_sample(*s).map_err(|e| e.to_string())?;
+    }
+    w.finalize().map_err(|e| e.to_string())
+}
+
+fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(Progress), stop: &dyn Fn() -> bool, temp: &Path) -> Result<Progress, String> {
+    let root = library::root();
+    let meta = library::read_meta(&root, &req.voice)?;
+    let vdir = library::dir(&root, &req.voice).ok_or("ไม่พบเสียงนี้")?;
+    let pack = stems::ensure_files(files(), &|p| report(stage("pack", Some(p))))?;
+    if stop() {
+        return Err(CANCELLED.into());
+    }
+    std::fs::create_dir_all(temp).map_err(|e| e.to_string())?;
+
+    // 1) the song
+    let is_link = req.source.starts_with("http://") || req.source.starts_with("https://");
+    let input = if is_link {
+        report(stage("fetching", None));
+        stems::fetch_audio(tools, &req.source, temp, &|p| report(stage("fetching", p.percent)), stop)?
+    } else {
+        PathBuf::from(&req.source)
+    };
+    if !input.is_file() {
+        return Err("ไม่พบไฟล์เพลง".into());
+    }
+    let title = if req.title.trim().is_empty() {
+        input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "เพลง".into())
+    } else {
+        req.title.clone()
+    };
+    let base = |s: &str| Progress { title: Some(title.clone()), voice: Some(meta.name.clone()), ..stage(s, None) };
+    report(base("decoding"));
+    let (l, r) = stems::decode(tools, &input)?;
+    if l.len() < stems::dsp::SAMPLE_RATE as usize {
+        return Err("ไฟล์นี้ไม่มีเสียง หรือสั้นเกินไป".into());
+    }
+
+    // 2) vocals / music
+    let outputs = Mode::Two.outputs();
+    let wavs: Vec<PathBuf> = outputs.iter().map(|o| temp.join(format!("{}.wav", o.name))).collect();
+    let sep_report = |p: stems::Progress| report(Progress { percent: p.percent, device: p.device, ..base("separating") });
+    gpu_then_cpu(|device| {
+        if loaded.stems.as_ref().map(|e| e.device != device || e.model != Mode::Two.model()).unwrap_or(true) {
+            loaded.stems = None;
+            loaded.stems = Some(stems::engine::Engine::load(&pack, Mode::Two.model(), device)?);
+        }
+        let mut writers = wavs.iter().map(|p| stems::wav_writer(p)).collect::<Result<Vec<_>, _>>()?;
+        let res = stems::separate(loaded.stems.as_mut().unwrap(), &l, &r, &outputs, &mut writers, &sep_report, stop);
+        stems::finish(writers)?;
+        if res.is_err() {
+            loaded.stems = None;
+        }
+        res
+    })?;
+    drop((l, r));
+    loaded.stems = None; // free the graphics card for the voice models
+
+    // 3) the new voice
+    let vocals16 = decode16(tools, &wavs[0])?;
+    let progress = |s: &str, p: f64| {
+        let state = match s {
+            "voice" => "voice",
+            "pitch" => "pitch",
+            _ => "content",
+        };
+        report(Progress { percent: Some(p * 100.0), ..base(state) })
+    };
+    let mut sung = gpu_then_cpu(|device| {
+        if loaded.shared.as_ref().map(|s| s.device != device).unwrap_or(true) {
+            loaded.shared = None;
+            loaded.shared = Some(Shared::load(&pack, device)?);
+        }
+        if loaded.voice.as_ref().map(|(id, _)| id != &req.voice).unwrap_or(true) || loaded.shared.as_ref().unwrap().device != device {
+            loaded.voice = None;
+            loaded.voice = Some((req.voice.clone(), Voice::load(&pack, &vdir, Template::read(&vdir)?, device)?));
+        }
+        let shared = loaded.shared.as_mut().unwrap();
+        let voice = &mut loaded.voice.as_mut().unwrap().1;
+        let r = engine::convert(shared, voice, &vocals16, req.key, stop, &progress);
+        if r.is_err() {
+            loaded.shared = None;
+            loaded.voice = None;
+        }
+        r
+    })?;
+    let sr = loaded.voice.as_ref().map(|(_, v)| v.t.sr).unwrap_or(40000);
+    let g = level_gain(rms(&vocals16), rms(&sung));
+    sung.iter_mut().for_each(|s| *s *= g);
+
+    // 4) mix and save
+    report(base("mixing"));
+    let vocals_wav = temp.join("new_vocals.wav");
+    write_wav(&vocals_wav, &sung, sr as u32)?;
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
+    let name = stems::safe_file_name(&format!("{title} (AI Cover - {})", meta.name));
+    let cover = stems::unique_file(&dir, &name, "mp3");
+    let st = stems::ffmpeg(tools)?.args(mix_args(&wavs[1], &vocals_wav, &cover)).status().map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("รวมเสียงร้องกับดนตรีไม่สำเร็จ".into());
+    }
+    let vocals = stems::unique_file(&dir, &stems::safe_file_name(&format!("{title} (เสียงร้อง AI - {})", meta.name)), "wav");
+    std::fs::copy(&vocals_wav, &vocals).map_err(|e| e.to_string())?;
+
+    // a 20 s sample for the voice card, from where the singing starts
+    let first = sung.iter().position(|s| s.abs() > 0.05).unwrap_or(0) / sr * sr;
+    let sample = temp.join("sample.mp3");
+    let ok = stems::ffmpeg(tools)?
+        .args(["-v", "error", "-y", "-ss", &format!("{}", first as f64 / sr as f64), "-t", "20", "-i"])
+        .arg(&vocals_wav)
+        .args(["-c:a", "libmp3lame", "-b:a", "128k"])
+        .arg(&sample)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    library::used(&root, &req.voice, req.key, ok.then_some(sample.as_path()));
+
+    Ok(Progress {
+        state: "done".into(),
+        percent: Some(100.0),
+        title: Some(title),
+        voice: Some(meta.name),
+        cover: Some(cover.to_string_lossy().into_owned()),
+        vocals: Some(vocals.to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_vocals_are_brought_to_the_old_level() {
+        assert_eq!(level_gain(0.2, 0.1), 2.0);
+        assert_eq!(level_gain(0.1, 0.2), 0.5);
+        assert_eq!(level_gain(0.5, 0.01), 4.0); // capped
+        assert_eq!(level_gain(0.0, 0.3), 1.0);
+        assert_eq!(level_gain(0.3, 0.0), 1.0);
+        assert!((rms(&[0.5, -0.5, 0.5, -0.5]) - 0.5).abs() < 1e-6);
+        assert_eq!(rms(&[]), 0.0);
+    }
+
+    #[test]
+    fn mix_puts_mono_vocals_in_both_ears_over_the_music() {
+        let a = mix_args(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"));
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.contains("pan=stereo|c0=c0|c1=c0") && f.contains("amix=inputs=2:duration=first:normalize=0"));
+        assert_eq!(a.last().unwrap(), "out.mp3");
+        assert_eq!(&a[3..7], ["-i", "m.wav", "-i", "v.wav"]);
+    }
+
+    #[test]
+    fn the_pack_includes_separation_and_both_shared_models() {
+        let names: Vec<&str> = files().iter().map(|f| f.0).collect();
+        for n in ["onnxruntime.dll", "DirectML.dll", "htdemucs.onnx", "contentvec.onnx", "rmvpe.onnx"] {
+            assert!(names.contains(&n), "{n}");
+        }
+    }
+}
