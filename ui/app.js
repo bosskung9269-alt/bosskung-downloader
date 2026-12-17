@@ -1164,6 +1164,8 @@ function showPage(page) {
   $('pageIp').classList.toggle('hidden', page !== 'ip');
   $('pageSub').classList.toggle('hidden', page !== 'sub');
   $('pageLive').classList.toggle('hidden', page !== 'live');
+  $('pageCover').classList.toggle('hidden', page !== 'cover');
+  if (page === 'cover' && typeof coverRefresh === 'function') coverRefresh();
   if (page === 'live' && typeof liveRefresh === 'function') liveRefresh();
   // the preview only runs while the tab is open (a live keeps going)
   if (page !== 'live' && typeof live !== 'undefined' && live.preview && !live.running) livePreviewToggle(false);
@@ -1231,7 +1233,7 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop'), $('subDrop')];
+const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop'), $('subDrop'), $('cvDrop')];
 listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
 listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
@@ -1244,6 +1246,7 @@ listen('tauri://drag-drop', (e) => {
   const p = paths.find((x) => AUDIO_EXT.test(x));
   if (!p) return;
   if (!$('pageSub').classList.contains('hidden')) { subOpen(p); return; }
+  if (!$('pageCover').classList.contains('hidden') && window.coverSetSource) { coverSetSource(Cover.source(p)); return; }
   showPage('stems');
   stemSetSource({ value: p, title: fileName(p), link: false });
 });
@@ -3634,6 +3637,13 @@ function devStub() {
   const upHandlers = [];
   const depsHandlers = [];
   const stemHandlers = [];
+  const coverHandlers = [];
+  let coverVoices = [
+    { id: 'v1-aa', name: 'เสียงของฉัน', image: '', sample: '', created: 3, uses: 4, fav: true, key: 0, kind: 'v2-40k', image_path: null, sample_path: 'demo.mp3' },
+    { id: 'v2-bb', name: 'Demo Female', image: '', sample: '', created: 5, uses: 1, fav: false, key: 12, kind: 'v2-48k', image_path: null, sample_path: null },
+    { id: 'v3-cc', name: 'ตัวละครเกม', image: '', sample: '', created: 1, uses: 0, fav: false, key: 0, kind: 'v1-40k', image_path: null, sample_path: null },
+  ];
+  let coverNext = 1, coverPack = false;
   // preview: 20 s tones in place of real stems, so the timeline can play
   const demoTones = [];
   const demoTone = (i) => {
@@ -3755,6 +3765,36 @@ function devStub() {
         if (cmd === 'stem_peaks') { await new Promise((r) => setTimeout(r, 400)); const k = demoTones.indexOf(args.path); return Array.from({ length: 1200 }, (_, i) => Math.abs(Math.sin(i / (9 + k * 4))) * (0.3 + 0.7 * Math.abs(Math.sin(i / 160 + k)))); }
         if (cmd === 'stems_export') { await new Promise((r) => setTimeout(r, 900)); window.__export = args.req; return args.req.dir + '\\' + args.req.title + (args.req.mode === 'mix' ? ' (มิกซ์).' + args.req.format : ' (แยกเสียง)'); }
         if (cmd === 'stems_discard') { (window.__discarded = window.__discarded || []).push(args.folder); return; }
+        if (cmd === 'voices_list') return coverVoices.map((v) => ({ ...v }));
+        if (cmd === 'voice_update') { const v = coverVoices.find((x) => x.id === args.id); if (args.fav != null) v.fav = args.fav; if (args.name) v.name = args.name; return { ...v }; }
+        if (cmd === 'voice_delete') { coverVoices = coverVoices.filter((x) => x.id !== args.id); return; }
+        if (cmd === 'voice_import') {
+          if (/bad/i.test(args.pth)) throw 'ไฟล์นี้ไม่ใช่โมเดลเสียง RVC (.pth)';
+          const v = { id: 'v9-' + Date.now(), name: args.name || 'เสียงใหม่', created: Date.now(), uses: 0, fav: false, key: 0, kind: 'v2-40k', image_path: null, sample_path: null };
+          coverVoices.push(v); return { ...v };
+        }
+        if (cmd === 'cover_pick') return args.kind === 'pth' ? 'C:\\Models\\MyVoice_e300.pth' : args.kind === 'image' ? 'C:\\Pics\\me.png' : 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
+        if (cmd === 'cover_missing') return coverPack ? 0 : 560 << 20;
+        if (cmd === 'cover_cancel') { stopped.add('c' + args.id); return; }
+        if (cmd === 'cover_start') {
+          const id = coverNext++;
+          coverPack = true;
+          const fire = (p) => coverHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          const v = coverVoices.find((x) => x.id === args.req.voice);
+          setTimeout(async () => {
+            const steps = [['pack', 100], ['fetching', 100], ['decoding'], ['separating', 100], ['content'], ['pitch'], ['voice', 100], ['mixing']];
+            for (const [st, n] of steps) {
+              for (let i = 0; i <= (n || 0); i += 25) {
+                if (stopped.has('c' + id)) { fire({ state: 'cancelled' }); return; }
+                fire({ state: st, percent: n ? i : null, device: st === 'separating' ? 'Gpu' : null, title: 'เพลงตัวอย่าง', voice: v.name });
+                await new Promise((r) => setTimeout(r, 120));
+              }
+            }
+            v.uses++;
+            fire({ state: 'done', percent: 100, title: 'เพลงตัวอย่าง', voice: v.name, cover: 'C:\\Downloads\\AI Cover\\เพลงตัวอย่าง (AI Cover - ' + v.name + ').mp3' });
+          }, 50);
+          return id;
+        }
         if (cmd === 'stems_missing') return stemPack ? 0 : args.mode === 'six' ? 150 << 20 : 200 << 20;
         if (cmd === 'pick_audio_file') return 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
         if (cmd === 'stems_cancel') { stopped.add('s' + args.id); return; }
@@ -4001,6 +4041,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : liveHandlers[n] ? liveHandlers[n] : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'cover-job' ? coverHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : liveHandlers[n] ? liveHandlers[n] : handlers).push(h); return () => {}; } },
   };
 }

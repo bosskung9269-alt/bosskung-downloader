@@ -792,3 +792,50 @@ button.link:hover { text-decoration: underline; background: none; }
 #liveSubToggle.on { color: #3ecf8e; border-color: #3ecf8e66; }
 .live-props .p-pack { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: #ffd84d14; border: 1px solid #ffd84d55; font-size: 12.5px; color: #ffd84d; }
 @media (max-width: 1100px) { .live-layers-wrap { grid-template-columns: 1fr; } }
+
+/* ---------- 🎤 AI Cover ---------- */
+.cv-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.cv-head h3 { margin: 0 auto 0 0; }
+.cv-head input[type="search"] { width: 220px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); outline: none; }
+.cv-head input[type="search"]:focus { border-color: var(--accent2); }
+.cv-head select { padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.cv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.cv-card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--card2); cursor: pointer; transition: border-color .15s, background .15s; min-width: 0; }
+.cv-card:hover { border-color: #3a4150; }
+.cv-card.sel { border-color: var(--accent2); background: #2a1f1b; }
+.cv-card:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+.cv-pic { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: var(--bg); }
+.cv-letter { display: grid; place-items: center; font-size: 24px; font-weight: 700; color: #fff; }
+.cv-info { flex: 1; min-width: 0; }
+.cv-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-meta { font-size: 12px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-acts { display: flex; gap: 4px; flex-shrink: 0; }
+.cv-acts button { width: 32px; height: 32px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1; }
+.cv-acts button:hover:not(:disabled) { border-color: var(--accent2); }
+.cv-acts button:disabled { opacity: .35; cursor: default; }
+.cv-fav.on { color: var(--accent); border-color: #5a2a2c; }
+.cv-empty { grid-column: 1 / -1; padding: 26px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
+.cv-make { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 12px; align-items: stretch; }
+.cv-chosen { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); min-width: 0; }
+.cv-chosen > div { min-width: 0; }
+.cv-song .drop.small-drop { padding: 14px; min-height: 0; }
+.cv-song .note-bar { margin: 0; height: 100%; box-sizing: border-box; }
+.cv-key { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0 4px; }
+.cv-key input[type="range"] { width: 240px; accent-color: var(--accent2); }
+.cv-key b { min-width: 150px; }
+.cv-key-quick { display: flex; gap: 6px; margin-left: auto; }
+.cv-job { align-items: flex-start; }
+.cv-job audio { width: 100%; margin-top: 8px; height: 36px; }
+.cv-job-acts { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.cv-job.err .job-status { color: #ff8a8a; }
+.cv-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, .55); }
+.cv-dialog { width: min(520px, calc(100vw - 40px)); box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.cv-row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+.cv-lab { width: 120px; flex-shrink: 0; color: var(--muted); }
+.cv-row input[type="text"] { flex: 1; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); outline: none; }
+.cv-row input[type="text"]:focus { border-color: var(--accent2); }
+.cv-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cv-err { color: #ff8a8a; margin: 8px 0 0; user-select: text; }
+.cv-dialog-btns { display: flex; gap: 8px; margin-top: 18px; }
+.cv-dialog-btns .grow { flex: 1; }
+@media (max-width: 860px) { .cv-make { grid-template-columns: 1fr; } .cv-key-quick { margin-left: 0; } }
