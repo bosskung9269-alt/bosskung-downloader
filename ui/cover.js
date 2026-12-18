@@ -165,7 +165,9 @@ else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 // ---------- the page ----------
-if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
+// The page code runs in its own function: a function declared in a plain block would become a
+// global in non-strict scripts and replace app.js's own (select() did, breaking the download page).
+if (typeof document !== 'undefined' && document.getElementById('pageCover')) (function coverPage() {
   const C = window.Cover;
   const NO_SONG = 'เลือกไฟล์เพลงก่อน แล้วจะบอกชื่อคีย์ให้ (เช่น G → A)';
   const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG };
@@ -529,4 +531,4 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   renderFx();
   renderPreview();
   renderJobs();
-}
+})();

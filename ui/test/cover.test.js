@@ -137,3 +137,24 @@ test('the effect preview needs a chosen voice with a sample', () => {
   assert.strictEqual(C.previewHint({ sample_path: null }), 'เสียงนี้ยังไม่มีตัวอย่าง ทำ AI Cover สักเพลงก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้');
   assert.strictEqual(C.previewHint({ sample_path: 'C:\\v\\sample-1.mp3' }), '');
 });
+
+test('the AI Cover page keeps its functions to itself (the download page has its own select())', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  // a fake element that accepts anything, so the page code runs as far as it can
+  const el = new Proxy(function () {}, {
+    get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? function* () {} : k === 'then' ? undefined : el),
+    apply: () => el,
+    set: () => true,
+  });
+  const ctx = { console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem() {} } };
+  ctx.window = ctx;
+  ctx.document = { getElementById: () => el, querySelectorAll: () => [], querySelector: () => el, addEventListener() {}, createElement: () => el };
+  Object.assign(ctx, { $: () => el, invoke: () => new Promise(() => {}), listen: () => {}, askModal: async () => false, showModal() {}, fileSrc: (x) => x, fileName: (x) => x, Audio: function () { return el; } });
+  vm.createContext(ctx);
+  try { vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'cover.js'), 'utf8'), ctx); } catch (e) { /* the fake page stops it early */ }
+  for (const name of ['select', 'play', 'renderJobs', 'setSource', 'openEditor']) {
+    assert.strictEqual(typeof ctx[name], 'undefined', `cover.js leaks a global "${name}"`);
+  }
+});
