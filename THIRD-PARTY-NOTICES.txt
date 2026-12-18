@@ -104,7 +104,7 @@ Retrieval-based Voice Conversion (RVC) - voice graphs for "AI Cover" (built into
 ContentVec / HuBERT base and RMVPE - what is sung and the melody, for "AI Cover"
 (models\contentvec.onnx, models\rmvpe.onnx)
   https://huggingface.co/lj1995/VoiceConversionWebUI (hubert_base.pt, rmvpe.pt; RVC's release, MIT)
-  ContentVec: https://github.com/auspicious3000/contentvec (MIT). RMVPE: https://github.com/Dream-High/RMVPE
+  ContentVec: https://github.com/auspicious3000/contentvec (MIT). RMVPE: https://github.com/Dream-High/RMVPE (Apache-2.0)
   Changed by BossKung Downloader: exported to ONNX (RMVPE with its mel spectrogram inside the
   graph), weights stored as 16-bit floats (tools/rvc/export_pack.py); nothing else.
   Downloaded on first use of "AI Cover".
