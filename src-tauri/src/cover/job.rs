@@ -50,7 +50,11 @@ pub struct CoverRequest {
     /// the song's key change in semitones (−6..6): moves the music and the vocals together
     #[serde(default)]
     pub key: f32,
-    /// the singer's range in octaves (−1, 0, 1): moves the vocals only, so they stay in key
+    /// how far the vocals go from the original singer, in semitones (−12..12); the music follows
+    /// by whatever is left over from a whole octave, so the two stay in one key
+    #[serde(default)]
+    pub range: Option<i32>,
+    /// the first version of the range control: whole octaves only (read when `range` is missing)
     #[serde(default)]
     pub octave: i32,
     #[serde(default)]
@@ -58,11 +62,17 @@ pub struct CoverRequest {
 }
 
 impl CoverRequest {
+    /// the vocals' move from the original singer (−12..12)
+    pub fn range(&self) -> i32 {
+        self.range.unwrap_or(12 * self.octave.clamp(-1, 1)).clamp(-12, 12)
+    }
     pub fn music_shift(&self) -> f32 {
-        self.key.clamp(-6.0, 6.0)
+        let r = self.range();
+        let octaves = (r as f32 / 12.0).round() as i32;
+        self.key.clamp(-6.0, 6.0) + (r - 12 * octaves) as f32
     }
     pub fn vocal_shift(&self) -> f32 {
-        self.music_shift() + 12.0 * self.octave.clamp(-1, 1) as f32
+        self.key.clamp(-6.0, 6.0) + self.range() as f32
     }
 }
 
@@ -364,7 +374,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    library::used(root, &req.voice, req.music_shift(), req.octave.clamp(-1, 1), ok.then_some(sample.as_path()));
+    library::used(root, &req.voice, req.key.clamp(-6.0, 6.0), req.range(), ok.then_some(sample.as_path()));
 
     Ok(Progress {
         key: song_key,
@@ -394,17 +404,29 @@ mod tests {
     }
 
     #[test]
-    fn song_key_moves_music_and_vocals_range_moves_vocals_only() {
-        let r = |key: f32, octave: i32| CoverRequest { source: String::new(), voice: String::new(), key, octave, title: String::new() };
-        assert_eq!((r(2.0, 0).vocal_shift(), r(2.0, 0).music_shift()), (2.0, 2.0));
-        assert_eq!((r(0.0, 1).vocal_shift(), r(0.0, 1).music_shift()), (12.0, 0.0));
-        assert_eq!((r(-3.0, 1).vocal_shift(), r(-3.0, 1).music_shift()), (9.0, -3.0));
-        // out of range values are kept to −6..6 and one octave
-        assert_eq!((r(9.0, 3).vocal_shift(), r(9.0, 3).music_shift()), (18.0, 6.0));
-        assert_eq!(r(-9.0, -2).vocal_shift(), -18.0);
-        // old requests without octave still work
+    fn vocals_go_where_asked_and_the_music_follows_to_stay_in_key() {
+        let r = |key: f32, range: i32| CoverRequest { source: String::new(), voice: String::new(), key, octave: 0, range: Some(range), title: String::new() };
+        let both = |q: CoverRequest| (q.vocal_shift(), q.music_shift());
+        assert_eq!(both(r(2.0, 0)), (2.0, 2.0)); // song key: everything moves
+        assert_eq!(both(r(0.0, 12)), (12.0, 0.0)); // whole octave: music untouched
+        assert_eq!(both(r(0.0, 10)), (10.0, -2.0)); // 10 up: music down 2, an octave apart
+        assert_eq!(both(r(0.0, -9)), (-9.0, 3.0));
+        assert_eq!(both(r(0.0, 5)), (5.0, 5.0)); // nearer no octave: all move together
+        assert_eq!(both(r(1.0, 10)), (11.0, -1.0));
+        for k in -6..=6 {
+            for g in -12..=12 {
+                let (v, m) = both(r(k as f32, g));
+                assert_eq!((v - m).rem_euclid(12.0), 0.0, "key {k} range {g}");
+                assert_eq!(v, (k + g) as f32);
+            }
+        }
+        // out of range values are kept to −6..6 and −12..12
+        assert_eq!(both(r(9.0, 30)), (18.0, 6.0));
+        // the first split version sent whole octaves; older still sent only the key
+        let oct: CoverRequest = serde_json::from_str(r#"{"source":"a","voice":"b","key":1,"octave":1}"#).unwrap();
+        assert_eq!(both(oct), (13.0, 1.0));
         let old: CoverRequest = serde_json::from_str(r#"{"source":"a","voice":"b","key":1}"#).unwrap();
-        assert_eq!((old.octave, old.vocal_shift()), (0, 1.0));
+        assert_eq!(both(old), (1.0, 1.0));
     }
 
     #[test]
@@ -445,8 +467,8 @@ mod tests {
         }
         std::env::set_var("BK_PACK", &pack);
         let key = std::env::var("BK_KEY").ok().and_then(|k| k.parse().ok()).unwrap_or(0.0);
-        let octave = std::env::var("BK_OCTAVE").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
-        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key, octave, title: String::new() };
+        let range = std::env::var("BK_RANGE").ok().and_then(|k| k.parse().ok());
+        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key, octave: 0, range, title: String::new() };
         let mut loaded = Loaded::default();
         let t0 = std::time::Instant::now();
         let last = std::sync::Mutex::new(String::new());

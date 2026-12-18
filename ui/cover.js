@@ -38,30 +38,53 @@ function keyText(songKey, k) {
   return `${from} → ${to}${octText} (${k > 0 ? '+' : '−'}${Math.abs(k)})`;
 }
 
-/** The singer's range control: −1, 0, 1 octave (vocals only, so they stay in the song's key). */
-function rangeText(o) {
-  return o > 0 ? 'สูงขึ้น 1 ออกเตฟ' : o < 0 ? 'ต่ำลง 1 ออกเตฟ' : 'ช่วงเสียงเดิม';
-}
-
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
-/** Song key (−6..6) and range (−1..1); a voice saved before the split kept one number that may
- *  hold whole octaves (e.g. 12), which become the range. */
-function splitShift(key, octave) {
-  let k = Math.round(Number(key) || 0);
-  let o = clampInt(octave, -1, 1);
-  if (!o && Math.abs(k) > 6) {
-    o = clampInt(k / 12, -1, 1);
-    k -= 12 * o;
-  }
-  return { key: clampInt(k, -6, 6), octave: o };
+const roundAway = (x) => Math.sign(x) * Math.round(Math.abs(x)); // like Rust's f32::round
+
+/** The singer's range: semitones from the original singer (−12..12), whole octaves named. */
+function rangeText(r) {
+  r = clampInt(r, -12, 12);
+  if (!r) return 'ช่วงเสียงเดิม';
+  const dir = r > 0 ? 'สูงขึ้น' : 'ต่ำลง';
+  return Math.abs(r) === 12 ? `${dir} 1 ออกเตฟ` : `${dir} ${Math.abs(r)} คีย์`;
 }
 
-/** A cover job's line: "G → A (+2) · ร้องสูงขึ้น 1 ออกเตฟ" ('' when nothing was changed and the key is unknown). */
-function coverText(songKey, key, octave) {
-  const k = Math.round(Number(key) || 0);
+/** Where the music and the vocals go (semitones). The vocals go key + range; the music follows
+ *  by what is left over from the nearest whole octave, so the two stay in one key. Same as the
+ *  app's CoverRequest::music_shift / vocal_shift. */
+function shifts(key, range) {
+  const k = clampInt(key, -6, 6);
+  const r = clampInt(range, -12, 12);
+  return { music: k + (r - 12 * roundAway(r / 12)), vocals: k + r };
+}
+
+/** Under the range control: what the music does to keep up ('' when nothing). */
+function rangeNote(key, range) {
+  if (!clampInt(range, -12, 12)) return '';
+  const auto = shifts(0, range).music;
+  if (!auto) return 'ดนตรีคีย์เดิม เสียงร้องห่าง 1 ออกเตฟพอดี';
+  return `ดนตรี${auto > 0 ? 'ขึ้น' : 'ลง'} ${Math.abs(auto)} คีย์ตาม ให้คีย์ตรงกับเสียงร้อง`;
+}
+
+/** Song key (−6..6) and range (−12..12) remembered for a voice; one saved with a single number
+ *  (e.g. 12) has its whole octaves turned into the range. */
+function splitShift(key, range) {
+  let k = Math.round(Number(key) || 0);
+  let r = clampInt(range, -12, 12);
+  if (!r && Math.abs(k) > 6) {
+    const o = clampInt(k / 12, -1, 1);
+    r = 12 * o;
+    k -= r;
+  }
+  return { key: clampInt(k, -6, 6), range: r };
+}
+
+/** A cover job's line: "G → F (−2) · ร้องสูงขึ้น 10 คีย์" ('' when nothing changed and the key is unknown). */
+function coverText(songKey, key, range) {
+  const m = shifts(key, range).music;
   const parts = [];
-  if (songKey || k) parts.push(keyText(songKey, k));
-  if (octave) parts.push('ร้อง' + rangeText(octave));
+  if (songKey || m) parts.push(keyText(songKey, m));
+  if (clampInt(range, -12, 12)) parts.push('ร้อง' + rangeText(range));
   return parts.join(' · ');
 }
 
@@ -106,7 +129,7 @@ function source(text) {
   return { value: t, link, title };
 }
 
-const api = { filterVoices, keyName, keyText, rangeText, splitShift, coverText, kindText, stageText, overall, source };
+const api = { filterVoices, keyName, keyText, rangeText, shifts, rangeNote, splitShift, coverText, kindText, stageText, overall, source };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -115,7 +138,7 @@ else root.Cover = api;
 if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   const C = window.Cover;
   const NO_SONG = 'เลือกไฟล์เพลงก่อน แล้วจะบอกชื่อคีย์ให้ (เช่น G → A)';
-  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG, octave: 0 };
+  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   async function coverRefresh() {
@@ -165,22 +188,28 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
     $('cvStart').disabled = !(v && cv.src);
   }
 
-  function setKey(k) {
-    k = Math.max(-6, Math.min(6, Math.round(Number(k) || 0)));
-    $('cvKey').value = k;
-    $('cvKeyText').textContent = C.keyText(cv.songKey, k);
+  // the song key (music + vocals) and the singer's range (vocals; the music follows to stay in key)
+  function showKey() {
+    const k = Number($('cvKey').value) || 0;
+    const r = Number($('cvRange').value) || 0;
+    $('cvKeyText').textContent = C.keyText(cv.songKey, C.shifts(k, r).music);
     $('cvKeyNote').textContent = cv.keyNote;
+    $('cvRangeText').textContent = C.rangeText(r);
+    $('cvRangeNote').textContent = C.rangeNote(k, r);
   }
-
-  function setRange(o) {
-    cv.octave = Math.max(-1, Math.min(1, Math.round(Number(o) || 0)));
-    document.querySelectorAll('#cvRange [data-oct]').forEach((b) => b.classList.toggle('sel', Number(b.dataset.oct) === cv.octave));
+  function setKey(k) {
+    $('cvKey').value = Math.max(-6, Math.min(6, Math.round(Number(k) || 0)));
+    showKey();
+  }
+  function setRange(r) {
+    $('cvRange').value = Math.max(-12, Math.min(12, Math.round(Number(r) || 0)));
+    showKey();
   }
 
   function select(id) {
     cv.sel = id;
     const v = cv.voices.find((x) => x.id === id);
-    if (v) { const s = C.splitShift(v.key, v.octave); setKey(s.key); setRange(s.octave); }
+    if (v) { const s = C.splitShift(v.key, v.range); setKey(s.key); setRange(s.range); }
     renderVoices();
     renderSelected();
   }
@@ -315,7 +344,8 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   $('cvSrcClear').onclick = () => setSource(null);
   $('cvKey').oninput = () => setKey($('cvKey').value);
   document.querySelectorAll('#pageCover [data-key]').forEach((b) => (b.onclick = () => setKey(b.dataset.key)));
-  document.querySelectorAll('#cvRange [data-oct]').forEach((b) => (b.onclick = () => setRange(b.dataset.oct)));
+  $('cvRange').oninput = () => setRange($('cvRange').value);
+  document.querySelectorAll('#pageCover [data-range]').forEach((b) => (b.onclick = () => setRange(b.dataset.range)));
 
   $('cvStart').onclick = async () => {
     const v = cv.voices.find((x) => x.id === cv.sel);
@@ -331,10 +361,10 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       if (!yes) return;
     }
     const key = Number($('cvKey').value) || 0;
-    const octave = cv.octave;
-    const req = { source: cv.src.value, voice: v.id, key, octave, title: cv.src.title || '' };
+    const range = Number($('cvRange').value) || 0;
+    const req = { source: cv.src.value, voice: v.id, key, range, title: cv.src.title || '' };
     const id = await invoke('cover_start', { req });
-    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, octave, p: { state: 'queued' } });
+    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, range, p: { state: 'queued' } });
     renderJobs();
     setSource(null);
   };
@@ -350,7 +380,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       return `<div class="job cv-job${done ? ' done' : ''}${p.state === 'error' ? ' err' : ''}" data-id="${j.id}">
         <div class="job-body">
           <div class="job-title">${esc(p.title || j.title)}</div>
-          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${(t => t ? ' · ' + esc(t) : '')(C.coverText(p.key || null, j.key, j.octave))}</div>
+          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${(t => t ? ' · ' + esc(t) : '')(C.coverText(p.key || null, j.key, j.range))}</div>
           ${busy ? `<div class="bar"><div class="fill" style="width:${C.overall(p).toFixed(1)}%"></div></div>` : ''}
           <div class="job-status">${esc(C.stageText(p))}</div>
           ${done && p.cover ? `<audio controls preload="none" src="${esc(fileSrc(p.cover))}"></audio>` : ''}

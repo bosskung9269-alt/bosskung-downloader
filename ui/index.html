@@ -515,14 +515,17 @@
       </div>
       <p class="hint muted cv-key-help">เปลี่ยนคีย์ทั้งดนตรีและเสียงร้องไปด้วยกัน ปรับไม่เกิน ±3 เสียงดนตรีแทบไม่เปลี่ยน</p>
       <div class="cv-key">
-        <label>ช่วงเสียง</label>
-        <span id="cvRange" class="up-seg cv-range">
-          <button data-oct="-1" title="เสียงผู้หญิงร้องเพลงผู้ชาย">ต่ำลง 1 ออกเตฟ<small>หญิง → ชาย</small></button>
-          <button data-oct="0" class="sel">เดิม</button>
-          <button data-oct="1" title="เสียงผู้ชายร้องเพลงผู้หญิง">สูงขึ้น 1 ออกเตฟ<small>ชาย → หญิง</small></button>
+        <label for="cvRange">ช่วงเสียง</label>
+        <input id="cvRange" type="range" min="-12" max="12" step="1" value="0">
+        <b id="cvRangeText">ช่วงเสียงเดิม</b>
+        <span id="cvRangeNote" class="muted cv-key-note"></span>
+        <span class="cv-key-quick">
+          <button class="ghost small" data-range="-12" title="เสียงผู้หญิงร้องเพลงผู้ชาย">หญิง → ชาย</button>
+          <button class="ghost small" data-range="0">เดิม</button>
+          <button class="ghost small" data-range="12" title="เสียงผู้ชายร้องเพลงผู้หญิง">ชาย → หญิง</button>
         </span>
       </div>
-      <p class="hint muted cv-key-help">ปรับเฉพาะเสียงร้อง คีย์ยังตรงกับดนตรี — ใช้เมื่อเสียงที่เลือกเป็นคนละเพศกับนักร้องเดิม</p>
+      <p class="hint muted cv-key-help">ใช้เมื่อเสียงที่เลือกเป็นคนละเพศกับนักร้องเดิม เริ่มที่ ±12 (1 ออกเตฟ) ถ้าสูงหรือต่ำไปค่อยเลื่อนทีละคีย์ ดนตรีจะขยับตามให้คีย์ตรงกันเอง</p>
       <div class="stem-go">
         <p class="hint muted">แยกเสียงร้อง → ร้องใหม่ด้วยเสียงที่เลือก → รวมกับดนตรีเดิม · ทำงานในเครื่องนี้ทั้งหมด · ได้ไฟล์ MP3 และเสียงร้องแยก ในโฟลเดอร์ <b>AI Cover</b></p>
         <button id="cvStart" class="primary big" disabled>สร้าง AI Cover</button>

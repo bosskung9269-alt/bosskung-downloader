@@ -20,7 +20,8 @@ pub struct Meta {
     pub fav: bool,
     /// song key change and singer's range last used with this voice
     pub key: f32,
-    pub octave: i32,
+    /// semitones the vocals moved from the original singer (−12..12)
+    pub range: i32,
     /// "v2-40k" …
     pub kind: String,
 }
@@ -177,11 +178,11 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
 }
 
 /// After a cover: count the use, remember the key, keep a sample.
-pub fn used(root: &Path, id: &str, key: f32, octave: i32, sample: Option<&Path>) {
+pub fn used(root: &Path, id: &str, key: f32, range: i32, sample: Option<&Path>) {
     if let Ok(mut m) = read_meta(root, id) {
         m.uses += 1;
         m.key = key;
-        m.octave = octave;
+        m.range = range;
         if let (Some(s), Some(d)) = (sample, dir(root, id)) {
             let name = format!("sample-{}.mp3", now());
             if std::fs::copy(s, d.join(&name)).is_ok() {
@@ -249,9 +250,9 @@ mod tests {
         assert_eq!(names, ["สอง", "หนึ่ง"]);
 
         update(&root, "v1-a", Some("หนึ่งใหม่".into()), Some(true), None).unwrap();
-        used(&root, "v1-a", -3.0, 1, None);
+        used(&root, "v1-a", -3.0, 10, None);
         let first = &list(&root)[0].meta;
-        assert_eq!((first.name.as_str(), first.fav, first.uses, first.key, first.octave), ("หนึ่งใหม่", true, 1, -3.0, 1));
+        assert_eq!((first.name.as_str(), first.fav, first.uses, first.key, first.range), ("หนึ่งใหม่", true, 1, -3.0, 10));
 
         // pictures: only image files, copied in, old one replaced
         let pic = root.join("p.png");
