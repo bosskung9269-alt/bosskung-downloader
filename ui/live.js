@@ -79,6 +79,7 @@ const KINDS = {
   text: { name: 'ข้อความ', icon: '🔤', box: [0.1, 0.8, 0.8, 0.12] },
   video: { name: 'วิดีโอ', icon: '🎞', box: [0.3, 0.3, 0.4, 0.4] },
   color: { name: 'กล่องสี', icon: '▭', box: [0, 0.88, 1, 0.12] },
+  livesub: { name: 'ซับสด', icon: '💬', box: [0.08, 0.78, 0.84, 0.16] },
 };
 
 const fileName = (p) => String(p || '').split(/[\\/]/).pop();
@@ -104,6 +105,7 @@ function addLayer(scene, kind, opts) {
     video: { path: '' },
     text: { text: 'ข้อความ', font: 'Kanit', size: 7, color: '#ffffff', outline: '#000000', border: 9 },
     color: { color: '#000000' },
+    livesub: { font: 'Kanit', size: 6, color: '#ffffff', outline: '#000000', border: 9, boxColor: '#000000', boxOpacity: 0.5, lines: 2 },
   }[kind] || {};
   const l = Object.assign(base, own, opts || {});
   if ((kind === 'image' || kind === 'video') && l.path) l.name = fileName(l.path);
@@ -143,6 +145,16 @@ function boxToLayer(px, box) {
 }
 
 // what is on air: the active scene and its layers (other scenes do not change the picture)
+// the live subtitles' line in the bar ("live-state" liveSub)
+function subText(s) {
+  if (!s) return '';
+  if (s.note) return `ซับสด · ${s.note}`;
+  if (!s.on) return 'ซับสด · ปิดอยู่';
+  if (!s.ready) return 'ซับสด · กำลังโหลดตัวถอดเสียง…';
+  const where = s.gpu ? 'การ์ดจอ' : 'CPU';
+  return s.lag > 0 ? `ซับสด · ตามหลัง ~${(Math.round(s.lag * 10) / 10).toFixed(1)} วิ · ${where}` : `ซับสด · พร้อม · ${where}`;
+}
+
 const onAir = (c) => JSON.stringify({ a: c.activeScene, s: (c.scenes.find((s) => s.id === c.activeScene) || c.scenes[0] || {}).layers });
 const onAirDiffers = (a, b) => onAir(a) !== onAir(b);
 
@@ -155,7 +167,7 @@ function newScene(cfg, name, from) {
   return s;
 }
 
-const api = { PLATFORMS, HEIGHTS, KINDS, camRect, mbps, clock, stateText, totalKbps, statsText, newDest, addLayer, moveLayer, reorder, layerToBox, boxToLayer, onAirDiffers, newScene, fileName };
+const api = { PLATFORMS, HEIGHTS, KINDS, camRect, mbps, clock, stateText, totalKbps, statsText, newDest, addLayer, moveLayer, reorder, layerToBox, boxToLayer, onAirDiffers, newScene, fileName, subText };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Live = api;
 })(typeof window !== 'undefined' ? window : globalThis);

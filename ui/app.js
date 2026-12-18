@@ -1164,6 +1164,8 @@ function showPage(page) {
   $('pageIp').classList.toggle('hidden', page !== 'ip');
   $('pageSub').classList.toggle('hidden', page !== 'sub');
   $('pageLive').classList.toggle('hidden', page !== 'live');
+  $('pageCover').classList.toggle('hidden', page !== 'cover');
+  if (page === 'cover' && typeof coverRefresh === 'function') coverRefresh();
   if (page === 'live' && typeof liveRefresh === 'function') liveRefresh();
   // the preview only runs while the tab is open (a live keeps going)
   if (page !== 'live' && typeof live !== 'undefined' && live.preview && !live.running) livePreviewToggle(false);
@@ -1231,7 +1233,7 @@ $('toStems').onclick = () => {
 
 // files dropped on the window (Tauri gives real paths): go to แยกเสียง
 const AUDIO_EXT = /\.(mp3|wav|m4a|flac|ogg|opus|aac|wma|mp4|mkv|webm|mov)$/i;
-const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop'), $('subDrop')];
+const dropZones = () => [$('stemDrop'), $('bgDrop'), $('upDrop'), $('ipDrop'), $('subDrop'), $('cvDrop')];
 listen('tauri://drag-enter', () => dropZones().forEach((z) => z.classList.add('over')));
 listen('tauri://drag-leave', () => dropZones().forEach((z) => z.classList.remove('over')));
 listen('tauri://drag-drop', (e) => {
@@ -1244,6 +1246,7 @@ listen('tauri://drag-drop', (e) => {
   const p = paths.find((x) => AUDIO_EXT.test(x));
   if (!p) return;
   if (!$('pageSub').classList.contains('hidden')) { subOpen(p); return; }
+  if (!$('pageCover').classList.contains('hidden') && window.coverSetSource) { coverSetSource(Cover.source(p)); return; }
   showPage('stems');
   stemSetSource({ value: p, title: fileName(p), link: false });
 });
@@ -2519,7 +2522,26 @@ document.addEventListener('keydown', (e) => {
 });
 
 listen('job', (e) => onJobEvent(e.payload));
-loadSettings();
+const settingsReady = loadSettings();
+
+// ---------- bosskung:// links from the YT Custom UI extension ----------
+// YouTube links (auto) start at once: "ดีที่สุด" or audio in the saved format.
+// Links from anywhere else only fill the box.
+let linkBusy = Promise.resolve();
+function openLink(l) {
+  linkBusy = linkBusy.then(async () => {
+    await settingsReady;
+    showPage('download');
+    $('url').value = l.url;
+    await fetchInfo();
+    if (!l.auto || !state.info || $('infoCard').classList.contains('hidden')) return;
+    const box = $('qualities');
+    select(l.audio ? box.lastElementChild : box.firstElementChild);
+    await startDownload();
+  }).catch(() => {});
+}
+listen('open-link', (e) => openLink(e.payload));
+invoke('take_link').then((l) => { if (l) openLink(l); }).catch(() => {});
 invoke('app_version').then((v) => { if (v) $('appVersion').textContent = 'v' + v; }).catch(() => {});
 checkTools().then((v) => { if (v) updateYtdlp(true, v); });
 setTimeout(() => checkAppUpdate(true), 3000);
@@ -3153,6 +3175,7 @@ function liveLayersRender(keepProps) {
   });
   if (!keepProps) livePropsRender();
   liveSelBox();
+  liveSubButton();
 }
 
 // a value typed / slid in the properties panel
@@ -3169,6 +3192,57 @@ function liveLayerChanged() {
   liveScenesRender();
   liveSave();
   if (live.preview && !live.running) { clearTimeout(live.prevTimer); live.prevTimer = setTimeout(() => livePreviewToggle(true), 600); }
+}
+
+// ---- ซับสด ----
+const liveHasSub = () => live.cfg.scenes.some((s) => s.layers.some((l) => l.kind === 'livesub'));
+
+// the words to spell right: the same list as the ซับอัตโนมัติ tab
+function liveSubWords() { live.cfg.liveSubWords = localStorage.getItem('subWords') || ''; }
+
+function liveSubButton() {
+  const b = $('liveSubToggle'), has = liveHasSub();
+  b.classList.toggle('hidden', !has);
+  b.classList.toggle('on', !!live.cfg.liveSubOn);
+  b.textContent = live.cfg.liveSubOn ? '💬 ซับสด: เปิด' : '💬 ซับสด: ปิด';
+}
+
+function liveSubProps(p, l, field, input, select) {
+  const pack = document.createElement('div');
+  pack.className = 'p-pack hidden';
+  p.append(pack);
+  invoke('live_sub_missing').then((bytes) => {
+    if (!bytes) return;
+    pack.classList.remove('hidden');
+    pack.textContent = '';
+    const t = document.createElement('span');
+    const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
+    t.textContent = `ซับสดต้องใช้ตัวถอดเสียงไทย (โหลดครั้งเดียว ${size}) ทำงานในเครื่องทั้งหมด`;
+    const b = document.createElement('button');
+    b.className = 'primary small';
+    b.textContent = '⬇ โหลดโมเดลซับสด';
+    b.onclick = async () => {
+      b.disabled = true;
+      t.textContent = 'กำลังโหลด…';
+      const off = await listen('live-sub-pack', (e) => { t.textContent = e.payload >= 100 ? 'เตรียมการ์ดจอครั้งแรก (ประมาณ 15–30 วินาที)…' : `กำลังโหลด ${Math.floor(e.payload)}%`; });
+      try { await invoke('live_sub_prepare'); pack.textContent = '✓ พร้อมแล้ว — กด 👁 ดูภาพตัวอย่างใหม่เพื่อเริ่มซับสด'; }
+      catch (e) { t.textContent = 'โหลดไม่สำเร็จ: ' + e; b.disabled = false; }
+      off && off();
+    };
+    pack.append(t, b);
+  });
+  field('ฟอนต์', select([['Kanit', 'Kanit'], ['Prompt', 'Prompt']], l.font, (v) => (l.font = v)));
+  field('ขนาด', input('range', l.size, (v) => (l.size = +v), { min: 2, max: 15, step: 0.5 }));
+  const row = document.createElement('div'); row.className = 'p-row';
+  const col = (label, key) => { const lb = document.createElement('label'); lb.append(label, input('color', l[key], (v) => (l[key] = v))); row.append(lb); };
+  col('สี', 'color'); col('ขอบ', 'outline'); col('กล่อง', 'boxColor');
+  p.append(row);
+  field('ขอบหนา', input('range', l.border, (v) => (l.border = +v), { min: 0, max: 25 }));
+  field('กล่องทึบ', input('range', Math.round(l.boxOpacity * 100), (v) => (l.boxOpacity = +v / 100), { min: 0, max: 100 }));
+  field('บรรทัด', select([['1', '1 บรรทัด'], ['2', '2 บรรทัด']], l.lines, (v) => (l.lines = +v)));
+  const n = document.createElement('p'); n.className = 'muted live-small';
+  n.textContent = 'ฟังจากไมค์ที่เลือกในส่วนเสียง · ซับขึ้นช้ากว่าเสียงประมาณ 3–5 วินาที · ปิดไมค์แล้วซับก็หยุด · จบไลฟ์ได้ไฟล์ .srt ของทั้งไลฟ์ · ใช้ "คำเฉพาะ" จากแท็บซับอัตโนมัติ';
+  p.append(n);
 }
 
 function liveSelBox() {
@@ -3240,8 +3314,9 @@ function livePropsRender() {
     field('ขอบหนา', input('range', l.border, (v) => (l.border = +v), { min: 0, max: 25 }));
   }
   if (l.kind === 'color') field('สี', input('color', l.color, (v) => (l.color = v)));
+  if (l.kind === 'livesub') liveSubProps(p, l, field, input, select);
   field('ความทึบ', input('range', Math.round(l.opacity * 100), (v) => (l.opacity = +v / 100), { min: 5, max: 100 }));
-  if (l.kind !== 'color' && l.kind !== 'text') {
+  if (l.kind !== 'color' && l.kind !== 'text' && l.kind !== 'livesub') {
     const crop = document.createElement('div'); crop.className = 'p-crop';
     [['ครอปซ้าย', 'l'], ['ครอปขวา', 'r'], ['ครอปบน', 't'], ['ครอปล่าง', 'b']].forEach(([label, k]) => {
       const s = document.createElement('span'); s.textContent = label;
@@ -3374,6 +3449,7 @@ function liveStates(s) {
 listen('live-state', (e) => {
   const s = e.payload;
   live.lastState = s;
+  $('liveSubText').textContent = (s.running || s.preview) ? Live.subText(s.liveSub) : '';
   const wasRunning = live.running;
   live.running = s.running; live.preview = s.preview;
   if (s.running || s.preview) {
@@ -3412,7 +3488,7 @@ function liveGains() {
 async function livePreviewToggle(force) {
   const on = force != null ? force : !live.preview;
   liveNote('');
-  if (on) { try { await invoke('live_preview', { config: live.cfg }); live.preview = true; } catch (e) { liveNote(String(e), true); } }
+  if (on) { liveSubWords(); try { await invoke('live_preview', { config: live.cfg }); live.preview = true; } catch (e) { liveNote(String(e), true); } }
   else { await invoke('live_stop'); live.preview = false; }
   liveLock();
 }
@@ -3437,6 +3513,7 @@ async function liveGo() {
   clearTimeout(live.saveTimer);
   liveNote('');
   try {
+    liveSubWords();
     await invoke('live_start', { config: live.cfg });
     live.running = true;
     live.startedIds = new Set(on.map((d) => d.id));
@@ -3478,10 +3555,19 @@ document.querySelectorAll('#liveAddLayer [data-kind]').forEach((b) => (b.onclick
   }
   if (kind === 'camera' && live.dev && live.dev.cameras[0]) opts.device = live.dev.cameras[0];
   if (kind === 'window' && live.dev && live.dev.windows[0]) opts.title = live.dev.windows[0];
+  // one live-subtitle layer per scene: the words go to one place
+  const had = kind === 'livesub' && liveScene().layers.find((x) => x.kind === 'livesub');
+  if (had) { live.sel = had.id; liveLayersRender(); return; }
   const l = Live.addLayer(liveScene(), kind, opts);
   live.sel = l.id;
   liveLayerChanged();
 }));
+$('liveSubToggle').onclick = () => {
+  live.cfg.liveSubOn = !live.cfg.liveSubOn;
+  liveSubButton();
+  liveSave();
+  if (live.running || live.preview) invoke('live_sub_toggle', { on: live.cfg.liveSubOn });
+};
 $('liveSceneAdd').onclick = () => {
   const s = Live.newScene(live.cfg, `ฉาก ${live.cfg.scenes.length + 1}`, liveScene());
   live.cfg.activeScene = s.id; // while live: edited here, goes on air with ⤴ ใช้กับไลฟ์
@@ -3551,6 +3637,13 @@ function devStub() {
   const upHandlers = [];
   const depsHandlers = [];
   const stemHandlers = [];
+  const coverHandlers = [];
+  let coverVoices = [
+    { id: 'v1-aa', name: 'เสียงของฉัน', image: '', sample: '', created: 3, uses: 4, fav: true, key: 0, kind: 'v2-40k', image_path: null, sample_path: 'demo.mp3' },
+    { id: 'v2-bb', name: 'Demo Female', image: '', sample: '', created: 5, uses: 1, fav: false, key: 12, kind: 'v2-48k', image_path: null, sample_path: null },
+    { id: 'v3-cc', name: 'ตัวละครเกม', image: '', sample: '', created: 1, uses: 0, fav: false, key: 0, kind: 'v1-40k', image_path: null, sample_path: null },
+  ];
+  let coverNext = 1, coverPack = false;
   // preview: 20 s tones in place of real stems, so the timeline can play
   const demoTones = [];
   const demoTone = (i) => {
@@ -3565,7 +3658,7 @@ function devStub() {
     return (demoTones[i] = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
   };
   let stemNext = 1;
-  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [], burnHandlers = [], liveHandlers = { 'live-state': [], 'live-preview': [], 'live-levels': [] };
+  const bgHandlers = [], scaleHandlers = [], ipHandlers = [], subHandlers = [], burnHandlers = [], liveHandlers = { 'live-state': [], 'live-preview': [], 'live-levels': [], 'live-sub-pack': [] };
   let liveCfg = null, liveTimer = 0, liveT0 = 0, liveOn = new Set();
   let subNext = 1, subPack = /sub=ready/.test(location.search);
   let bgNext = 1, bgPasted = 0, bgPack = /bg=ready/.test(location.search), bgChain = Promise.resolve();
@@ -3672,6 +3765,38 @@ function devStub() {
         if (cmd === 'stem_peaks') { await new Promise((r) => setTimeout(r, 400)); const k = demoTones.indexOf(args.path); return Array.from({ length: 1200 }, (_, i) => Math.abs(Math.sin(i / (9 + k * 4))) * (0.3 + 0.7 * Math.abs(Math.sin(i / 160 + k)))); }
         if (cmd === 'stems_export') { await new Promise((r) => setTimeout(r, 900)); window.__export = args.req; return args.req.dir + '\\' + args.req.title + (args.req.mode === 'mix' ? ' (มิกซ์).' + args.req.format : ' (แยกเสียง)'); }
         if (cmd === 'stems_discard') { (window.__discarded = window.__discarded || []).push(args.folder); return; }
+        if (cmd === 'voices_list') return coverVoices.map((v) => ({ ...v }));
+        if (cmd === 'voice_update') { const v = coverVoices.find((x) => x.id === args.id); if (args.fav != null) v.fav = args.fav; if (args.name) v.name = args.name; return { ...v }; }
+        if (cmd === 'voice_delete') { coverVoices = coverVoices.filter((x) => x.id !== args.id); return; }
+        if (cmd === 'voice_import') {
+          if (/bad/i.test(args.pth)) throw 'ไฟล์นี้ไม่ใช่โมเดลเสียง RVC (.pth)';
+          const v = { id: 'v9-' + Date.now(), name: args.name || 'เสียงใหม่', created: Date.now(), uses: 0, fav: false, key: 0, kind: 'v2-40k', image_path: null, sample_path: null };
+          coverVoices.push(v); return { ...v };
+        }
+        if (cmd === 'cover_pick') return args.kind === 'pth' ? 'C:\\Models\\MyVoice_e300.pth' : args.kind === 'image' ? 'C:\\Pics\\me.png' : 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
+        if (cmd === 'cover_song_key') return /ไม่รู้คีย์/.test(args.path) ? null : { tonic: 7, minor: false, confidence: 0.2 };
+        if (cmd === 'cover_fx_preview') { const v = coverVoices.find((x) => x.id === args.voice); if (!v || !v.sample_path) throw 'ยังไม่มีตัวอย่างของเสียงนี้'; return v.sample_path; }
+        if (cmd === 'cover_missing') return coverPack ? 0 : 560 << 20;
+        if (cmd === 'cover_cancel') { stopped.add('c' + args.id); return; }
+        if (cmd === 'cover_start') {
+          const id = coverNext++;
+          coverPack = true;
+          const fire = (p) => coverHandlers.forEach((h) => h({ payload: { id, ...p } }));
+          const v = coverVoices.find((x) => x.id === args.req.voice);
+          setTimeout(async () => {
+            const steps = [['pack', 100], ['fetching', 100], ['decoding'], ['separating', 100], ['content'], ['pitch'], ['voice', 100], ['mixing']];
+            for (const [st, n] of steps) {
+              for (let i = 0; i <= (n || 0); i += 25) {
+                if (stopped.has('c' + id)) { fire({ state: 'cancelled' }); return; }
+                fire({ state: st, percent: n ? i : null, device: st === 'separating' ? 'Gpu' : null, title: 'เพลงตัวอย่าง', voice: v.name, key: st === 'pack' || st === 'fetching' ? null : { tonic: 9, minor: true } });
+                await new Promise((r) => setTimeout(r, 120));
+              }
+            }
+            v.uses++; v.key = args.req.key; v.range = args.req.range;
+            fire({ state: 'done', percent: 100, title: 'เพลงตัวอย่าง', voice: v.name, cover: 'C:\\Downloads\\AI Cover\\เพลงตัวอย่าง (AI Cover - ' + v.name + ').mp3' });
+          }, 50);
+          return id;
+        }
         if (cmd === 'stems_missing') return stemPack ? 0 : args.mode === 'six' ? 150 << 20 : 200 << 20;
         if (cmd === 'pick_audio_file') return 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
         if (cmd === 'stems_cancel') { stopped.add('s' + args.id); return; }
@@ -3745,6 +3870,7 @@ function devStub() {
                 const secs = Math.floor((Date.now() - liveT0) / 1000);
                 fireL('live-state', {
                   running: !preview, preview, encoderFps: 60, dropped: 0, note: null, error: null,
+                  liveSub: c.scenes && c.scenes.some((s) => s.layers.some((l) => l.kind === 'livesub')) ? { on: window.__liveSubOn ?? c.liveSubOn !== false, ready: secs > 1, lag: secs > 3 ? 2.6 : 0, gpu: true, note: null } : null,
                   dests: preview ? [] : c.destinations.filter((d) => d.enabled).map((d) => ({ id: d.id, state: !liveOn.has(d.id) ? { kind: 'off' } : d.key.includes('bad') ? { kind: 'failed', reason: 'stream key ไม่ถูก หรือหมดอายุ — ขอ key ใหม่แล้วใส่อีกครั้ง' } : secs < 2 ? { kind: 'connecting' } : { kind: 'live', kbps: d.kbps - 50, secs } })),
                 });
               }
@@ -3754,7 +3880,7 @@ function devStub() {
           if (cmd === 'live_get_config') {
             liveCfg = liveCfg || {
               scenes: [{ id: 'scene-1', name: 'ฉากหลัก', layers: [{ id: 'layer-1', name: 'จอ 1', kind: 'screen', monitor: 0, visible: true, locked: false, x: 0, y: 0, w: 1, h: 1, crop: { l: 0, t: 0, r: 0, b: 0 }, opacity: 1 }] }],
-              activeScene: 'scene-1', canvas: { height: 1080, fps: 60, encoder: 'nvenc' }, mic: null, micVolume: 1, desktopVolume: 1, destinations: [],
+              activeScene: 'scene-1', canvas: { height: 1080, fps: 60, encoder: 'nvenc' }, mic: null, micVolume: 1, desktopVolume: 1, destinations: [], liveSubOn: true, liveSubWords: '',
             };
             return [JSON.parse(JSON.stringify(liveCfg)), []];
           }
@@ -3778,6 +3904,9 @@ function devStub() {
           if (cmd === 'live_start') { window.__liveStarted = args.config; run(args.config, false); return; }
           if (cmd === 'live_stop') { stopL(); return; }
           if (cmd === 'live_apply') { window.__liveApplied = JSON.parse(JSON.stringify(args.config)); return; }
+          if (cmd === 'live_sub_toggle') { window.__liveSubOn = args.on; return; }
+          if (cmd === 'live_sub_missing') return /subpack=0/.test(location.search) ? 0 : (window.__liveSubPack ? 0 : 45009408);
+          if (cmd === 'live_sub_prepare') { for (const p of [0, 40, 80, 100]) { fireL('live-sub-pack', p); await new Promise((r) => setTimeout(r, 200)); } window.__liveSubPack = true; return; }
           if (cmd === 'live_pick_file') return args.kind === 'video' ? 'C:\\demo\\loop.mp4' : 'C:\\demo\\logo.png';
           if (cmd === 'live_gains') { window.__liveGains = args.gains; return; }
           if (cmd === 'live_toggle') { if (args.on) liveOn.add(args.id); else liveOn.delete(args.id); return; }
@@ -3914,6 +4043,6 @@ function devStub() {
         return null;
       },
     },
-    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : liveHandlers[n] ? liveHandlers[n] : handlers).push(h); return () => {}; } },
+    event: { listen: async (n, h) => { if (n.startsWith('tauri://')) return () => {}; (n === 'app-update' ? upHandlers : n === 'deps' ? depsHandlers : n === 'stem-job' ? stemHandlers : n === 'cover-job' ? coverHandlers : n === 'bg-job' ? bgHandlers : n === 'up-job' ? scaleHandlers : n === 'ip-pack' ? ipHandlers : n === 'sub-job' ? subHandlers : n === 'sub-burn' ? burnHandlers : liveHandlers[n] ? liveHandlers[n] : handlers).push(h); return () => {}; } },
   };
 }

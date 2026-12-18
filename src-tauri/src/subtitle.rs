@@ -19,7 +19,9 @@ use tauri::{AppHandle, Emitter, Manager};
 /// whisper.cpp v1.9.6 whisper-cli, Vulkan, static runtime (tools/whisper/build.ps1).
 const CLI: PackFile = ("whisper-cli-vk.exe", 44_796_928, "8bb19f730a8f740bef224847196a31f9b643acedf23e51894d6ef56251644016");
 /// biodatlab/whisper-th-large-v3-combined -> convert-h5-to-ggml.py -> whisper-quantize q5_0.
-const MODEL: PackFile = ("ggml-th-large-v3-q5_0.bin", 1_081_140_203, "8c79d51a0d6263c8a297e45ab88f6086dcca24850c7b2d81f3cda5f97fd07aab");
+pub(crate) const MODEL: PackFile = ("ggml-th-large-v3-q5_0.bin", 1_081_140_203, "8c79d51a0d6263c8a297e45ab88f6086dcca24850c7b2d81f3cda5f97fd07aab");
+/// The same build's whisper-server: keeps the model loaded for ซับสด (tools/whisper/build.ps1).
+pub(crate) const SERVER: PackFile = ("whisper-server-vk.exe", 45_009_408, "6661db95230404efd17f8130fa793294a628d5c0ec539fb609f6bbb9165867d5");
 /// A piece of text never lasts longer than this, so a pause after it shows as a gap.
 const MAX_PIECE: f64 = 0.5;
 /// Whisper writes at most 224 tokens per 30 s window and Thai takes about one token per letter,
@@ -35,6 +37,11 @@ const DLL_NOT_FOUND: i32 = 0xC000_0135_u32 as i32;
 
 fn files() -> Vec<PackFile> {
     vec![CLI, MODEL]
+}
+
+/// What ซับสด needs: the model and the server.
+pub fn live_files() -> Vec<PackFile> {
+    vec![MODEL, SERVER]
 }
 
 /// Bytes still to download before the first transcription (0 = ready).

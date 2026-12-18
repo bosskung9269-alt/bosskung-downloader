@@ -50,6 +50,9 @@ pub enum LayerKind {
     /// size: % of the canvas height; colours "#rrggbb"; border: % of the font size
     Text { text: String, font: String, size: f32, color: String, outline: String, border: f32 },
     Color { color: String },
+    /// ซับสด: the words heard from the microphone. size: % of the canvas height
+    #[serde(rename = "livesub", rename_all = "camelCase")]
+    LiveSub { font: String, size: f32, color: String, outline: String, border: f32, box_color: String, box_opacity: f32, lines: u32 },
 }
 
 /// Edges cut off the source, as shares (0..1) of its width / height.
@@ -134,6 +137,12 @@ pub struct LiveConfig {
     pub canvas: Canvas,
     pub mic: Option<String>,
     pub mic_volume: f32,
+    /// ซับสด on (a live-subtitle layer in a scene is needed too)
+    #[serde(default = "yes")]
+    pub live_sub_on: bool,
+    /// names and words to spell right (the same as the ซับอัตโนมัติ tab)
+    #[serde(default)]
+    pub live_sub_words: String,
     pub desktop_volume: f32,
     pub destinations: Vec<Destination>,
 }
@@ -148,10 +157,21 @@ impl Default for LiveConfig {
             canvas: Canvas { height: 1080, fps: 60, encoder: Encoder::Nvenc },
             mic: None,
             mic_volume: 1.0,
+            live_sub_on: true,
+            live_sub_words: String::new(),
             desktop_volume: 1.0,
             destinations: Vec::new(),
         }
     }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Whether any scene has a live-subtitle layer (the transcriber is only started then).
+pub fn has_live_sub(c: &LiveConfig) -> bool {
+    c.scenes.iter().flat_map(|s| &s.layers).any(|l| matches!(l.kind, LayerKind::LiveSub { .. }))
 }
 
 /// A new scene: the whole first screen.
@@ -514,6 +534,19 @@ mod tests {
         c.scenes[0].layers.push(Layer::new("l9", "โลโก้", LayerKind::Image { path: "C:/no/such/logo.png".into() }, 0.0, 0.0, 0.2, 0.2));
         let w = warnings(&c, true);
         assert!(w.iter().any(|s| s.contains("โลโก้") && s.contains("ไม่พบไฟล์")), "{w:?}");
+    }
+
+    #[test]
+    fn live_subtitle_layers_round_trip() {
+        let json = r##"{"id":"l1","name":"ซับสด","kind":"livesub","font":"Kanit","size":6,"color":"#ffffff","outline":"#000000","border":9,"boxColor":"#000000","boxOpacity":0.5,"lines":2,"visible":true,"locked":false,"x":0.08,"y":0.78,"w":0.84,"h":0.16,"opacity":1}"##;
+        let l: Layer = serde_json::from_str(json).unwrap();
+        assert!(matches!(l.kind, LayerKind::LiveSub { lines: 2, .. }), "{:?}", l.kind);
+        let mut c = LiveConfig::default();
+        migrate(&mut c);
+        assert!(!has_live_sub(&c));
+        assert!(c.live_sub_on, "on by default");
+        c.scenes.push(Scene { id: "s2".into(), name: "อื่น".into(), layers: vec![l] });
+        assert!(has_live_sub(&c), "in any scene, not only the one on air");
     }
 
     #[test]

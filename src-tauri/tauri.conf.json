@@ -48,5 +48,10 @@
         "headerImage": "../assets/installer-header.bmp"
       }
     }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["bosskung"] }
+    }
   }
 }

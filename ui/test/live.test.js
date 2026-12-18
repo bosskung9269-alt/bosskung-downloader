@@ -111,3 +111,20 @@ test('newScene copies the scene it starts from, with new ids', () => {
   assert.notStrictEqual(s.layers[0], cfg.scenes[0].layers[0], 'a copy, not the same layer');
   assert.strictEqual(L.newScene(cfg, 'ว่าง').layers.length, 0);
 });
+
+// ---- ซับสด ----
+test('a live-subtitle layer starts as a bar near the bottom with a half see-through box', () => {
+  const s = { id: 's', name: 's', layers: [] };
+  const l = L.addLayer(s, 'livesub', {});
+  assert.deepStrictEqual([l.kind, l.name, l.font, l.lines, l.boxOpacity, l.boxColor, l.color], ['livesub', 'ซับสด', 'Kanit', 2, 0.5, '#000000', '#ffffff']);
+  assert.deepStrictEqual([l.x, l.y, l.w, l.h], [0.08, 0.78, 0.84, 0.16]);
+});
+
+test('subText says how the live subtitles are doing', () => {
+  assert.strictEqual(L.subText({ on: true, ready: true, lag: 2.46, gpu: true, note: null }), 'ซับสด · ตามหลัง ~2.5 วิ · การ์ดจอ');
+  assert.strictEqual(L.subText({ on: true, ready: true, lag: 0, gpu: false, note: null }), 'ซับสด · พร้อม · CPU');
+  assert.strictEqual(L.subText({ on: true, ready: false, lag: 0, gpu: false, note: null }), 'ซับสด · กำลังโหลดตัวถอดเสียง…');
+  assert.strictEqual(L.subText({ on: false, ready: true, lag: 1, gpu: true, note: null }), 'ซับสด · ปิดอยู่');
+  assert.strictEqual(L.subText({ on: true, ready: true, lag: 3, gpu: true, note: 'ถอดเสียงไม่ทัน ข้ามบางช่วง' }), 'ซับสด · ถอดเสียงไม่ทัน ข้ามบางช่วง');
+  assert.strictEqual(L.subText(null), '');
+});

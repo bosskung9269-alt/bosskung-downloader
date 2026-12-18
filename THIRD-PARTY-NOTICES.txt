@@ -76,7 +76,7 @@ LaMa (big-lama) - object / watermark removal for "ลบสิ่งของ" (
   Full license text: https://www.apache.org/licenses/LICENSE-2.0
   Downloaded on first use of "ลบสิ่งของ".
 
-whisper.cpp v1.9.6 - speech recognition for "ซับอัตโนมัติ" (models\whisper-cli-vk.exe)
+whisper.cpp v1.9.6 - speech recognition for "ซับอัตโนมัติ" and "ซับสด" (models\whisper-cli-vk.exe, models\whisper-server-vk.exe)
   https://github.com/ggml-org/whisper.cpp
   License: MIT. Copyright (c) 2023-2026 The ggml authors.
   Built by BossKung Downloader with the Vulkan backend and the C runtime linked in, unchanged
@@ -93,6 +93,21 @@ Thonburian Whisper large-v3 - Thai speech model for "ซับอัตโนม
   models/convert-h5-to-ggml.py and quantized to q5_0 with whisper-quantize; nothing else.
   Full license text: https://www.apache.org/licenses/LICENSE-2.0
   Downloaded on first use of "ซับอัตโนมัติ".
+
+Retrieval-based Voice Conversion (RVC) - voice graphs for "AI Cover" (built into the program)
+  https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+  License: MIT. Copyright (c) 2023 liujing04, 源文雨, Ftps.
+  Changed by BossKung Downloader: the voice networks (v1/v2, 32k/40k/48k) exported to ONNX
+  without weights and with their random noise taken as inputs (tools/rvc/export_pack.py).
+  Full license text: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/main/LICENSE
+
+ContentVec / HuBERT base and RMVPE - what is sung and the melody, for "AI Cover"
+(models\contentvec.onnx, models\rmvpe.onnx)
+  https://huggingface.co/lj1995/VoiceConversionWebUI (hubert_base.pt, rmvpe.pt; RVC's release, MIT)
+  ContentVec: https://github.com/auspicious3000/contentvec (MIT). RMVPE: https://github.com/Dream-High/RMVPE (Apache-2.0)
+  Changed by BossKung Downloader: exported to ONNX (RMVPE with its mel spectrogram inside the
+  graph), weights stored as 16-bit floats (tools/rvc/export_pack.py); nothing else.
+  Downloaded on first use of "AI Cover".
 
 Kanit and Prompt fonts - for subtitles burned into video (ui\fonts\Kanit-Bold.ttf, Prompt-Bold.ttf)
   https://github.com/cadsondemak/kanit  https://github.com/cadsondemak/prompt

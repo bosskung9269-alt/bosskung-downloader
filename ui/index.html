@@ -49,6 +49,7 @@
   <aside class="side" role="tablist" aria-orientation="vertical">
     <button class="tab active" data-page="download" role="tab" title="ดาวน์โหลด"><span class="t-ico">📥</span><span class="t-name">ดาวน์โหลด</span></button>
     <button class="tab" data-page="stems" role="tab" title="แยกเสียง"><span class="t-ico">🎧</span><span class="t-name">แยกเสียง</span></button>
+    <button class="tab" data-page="cover" role="tab" title="AI Cover: ร้องเพลงด้วยเสียงจากโมเดล RVC"><span class="t-ico">🎤</span><span class="t-name">AI Cover</span><span class="t-new">ใหม่</span></button>
     <button class="tab" data-page="bg" role="tab" title="ตัดพื้นหลัง"><span class="t-ico">✂️</span><span class="t-name">ตัดพื้นหลัง</span></button>
     <button class="tab" data-page="up" role="tab" title="ขยายรูปให้ชัดด้วย AI"><span class="t-ico">🔍</span><span class="t-name">ขยายรูป</span></button>
     <button class="tab" data-page="ip" role="tab" title="ลบสิ่งของ / ลายน้ำ ออกจากรูปด้วย AI"><span class="t-ico">🧽</span><span class="t-name">ลบสิ่งของ</span></button>
@@ -468,6 +469,119 @@
     </section>
   </main>
 
+  <main id="pageCover" class="hidden">
+    <section class="card">
+      <div class="cv-head">
+        <h3>คลังเสียง</h3>
+        <input id="cvSearch" type="search" placeholder="ค้นหาเสียง…" autocomplete="off" spellcheck="false">
+        <select id="cvSort" title="เรียงตาม">
+          <option value="used">ใช้บ่อย</option>
+          <option value="new">เพิ่มล่าสุด</option>
+          <option value="name">ชื่อ</option>
+        </select>
+        <button id="cvAdd" class="primary">+ เพิ่มเสียง</button>
+      </div>
+      <div id="cvGrid" class="cv-grid"></div>
+      <p class="hint muted">ใช้ได้กับไฟล์โมเดลเสียง RVC (.pth) · ใช้เสียงของตัวเอง หรือเสียงที่เจ้าของอนุญาตเท่านั้น การเผยแพร่เสียงของคนอื่นโดยไม่ได้รับอนุญาตอาจผิดกฎหมายและโดนลบ</p>
+    </section>
+
+    <section class="card">
+      <h3>ทำคัฟเวอร์</h3>
+      <div class="cv-make">
+        <div id="cvChosen" class="cv-chosen"></div>
+        <div class="cv-song">
+          <div id="cvDrop" class="drop small-drop">
+            <b>ลากไฟล์เพลงมาวาง</b>
+            <div class="drop-row">
+              <button id="cvPick" class="ghost">เลือกไฟล์…</button>
+              <span class="muted">หรือ</span>
+              <input id="cvUrl" type="text" placeholder="วางลิงก์ YouTube / TikTok / ฯลฯ" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+          <div id="cvSrc" class="note-bar hidden">
+            <span>🎵 <b id="cvSrcName"></b></span>
+            <button id="cvSrcClear" class="link">เปลี่ยน</button>
+          </div>
+        </div>
+      </div>
+      <div class="cv-key">
+        <label for="cvKey">คีย์เพลง</label>
+        <input id="cvKey" type="range" min="-6" max="6" step="1" value="0">
+        <b id="cvKeyText">คีย์เดิม</b>
+        <span id="cvKeyNote" class="muted cv-key-note"></span>
+        <span class="cv-key-quick">
+          <button class="ghost small" data-key="0">คีย์เดิม</button>
+        </span>
+      </div>
+      <p class="hint muted cv-key-help">เปลี่ยนคีย์ทั้งดนตรีและเสียงร้องไปด้วยกัน ปรับไม่เกิน ±3 เสียงดนตรีแทบไม่เปลี่ยน</p>
+      <div class="cv-key">
+        <label for="cvRange">ช่วงเสียง</label>
+        <input id="cvRange" type="range" min="-12" max="12" step="1" value="0">
+        <b id="cvRangeText">ช่วงเสียงเดิม</b>
+        <span id="cvRangeNote" class="muted cv-key-note"></span>
+        <span class="cv-key-quick">
+          <button class="ghost small" data-range="-12" title="เสียงผู้หญิงร้องเพลงผู้ชาย">หญิง → ชาย</button>
+          <button class="ghost small" data-range="0">เดิม</button>
+          <button class="ghost small" data-range="12" title="เสียงผู้ชายร้องเพลงผู้หญิง">ชาย → หญิง</button>
+        </span>
+      </div>
+      <p class="hint muted cv-key-help">ใช้เมื่อเสียงที่เลือกเป็นคนละเพศกับนักร้องเดิม เริ่มที่ ±12 (1 ออกเตฟ) ถ้าสูงหรือต่ำไปค่อยเลื่อนทีละคีย์ ดนตรีจะขยับตามให้คีย์ตรงกันเอง</p>
+      <div class="cv-fx">
+        <div class="cv-fx-head"><b>เอฟเฟกต์เสียงร้อง</b> <span class="muted">ใส่ให้เสียงร้องเหมือนผ่านการมิกซ์มาแล้ว · ไฟล์เสียงร้องแยกยังเป็นเสียงสด ไม่ใส่เอฟเฟกต์</span></div>
+        <div id="cvFx" class="cv-fx-grid"></div>
+        <div class="cv-fx-play">
+          <button id="cvFxPlay" class="ghost small" disabled>▶ ฟังตัวอย่าง</button>
+          <span id="cvFxHint" class="muted cv-key-note"></span>
+        </div>
+        <div class="cv-key">
+          <label for="cvAmount">ความก้อง</label>
+          <input id="cvAmount" type="range" min="0" max="200" step="10" value="100">
+          <b id="cvAmountText">ปกติ (100%)</b>
+          <span class="muted cv-key-note">เสียงก้องและเอคโค่ เทียบกับ Preset ที่เลือก</span>
+        </div>
+      </div>
+      <div class="stem-go">
+        <p class="hint muted">แยกเสียงร้อง → ร้องใหม่ด้วยเสียงที่เลือก → รวมกับดนตรีเดิม · ทำงานในเครื่องนี้ทั้งหมด · ได้ไฟล์ MP3 และเสียงร้องแยก ในโฟลเดอร์ <b>AI Cover</b></p>
+        <button id="cvStart" class="primary big" disabled>สร้าง AI Cover</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="queue-head">
+        <h3>รายการ AI Cover</h3>
+        <button id="cvClearDone" class="ghost small">ล้างรายการที่เสร็จ</button>
+      </div>
+      <div id="cvQueue" class="queue"></div>
+    </section>
+
+    <div id="cvEditor" class="cv-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cvEdTitle">
+      <div class="cv-dialog card">
+        <h3 id="cvEdTitle">เพิ่มเสียงเข้าคลัง</h3>
+        <div id="cvEdPthRow" class="cv-row">
+          <span class="cv-lab">ไฟล์โมเดล (.pth)</span>
+          <button id="cvEdPth" class="ghost">เลือกไฟล์…</button>
+          <span id="cvEdPthName" class="muted cv-file"></span>
+        </div>
+        <div class="cv-row">
+          <label class="cv-lab" for="cvEdName">ชื่อเสียง</label>
+          <input id="cvEdName" type="text" maxlength="60" autocomplete="off" spellcheck="false" placeholder="เช่น เสียงของฉัน">
+        </div>
+        <div class="cv-row">
+          <span class="cv-lab">รูป</span>
+          <button id="cvEdImg" class="ghost">เลือกรูป…</button>
+          <span id="cvEdImgName" class="muted cv-file"></span>
+        </div>
+        <p id="cvEdErr" class="cv-err hidden"></p>
+        <div class="cv-dialog-btns">
+          <button id="cvEdDelete" class="ghost danger hidden">ลบเสียงนี้</button>
+          <span class="grow"></span>
+          <button id="cvEdCancel" class="ghost">ยกเลิก</button>
+          <button id="cvEdSave" class="primary">เพิ่มเข้าคลัง</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
   <main id="pageLive" class="hidden">
     <section class="card live-top">
       <div class="live-left">
@@ -502,6 +616,7 @@
               <button class="ghost small" data-kind="text">🔤 ข้อความ</button>
               <button class="ghost small" data-kind="video">🎞 วิดีโอ</button>
               <button class="ghost small" data-kind="color">▭ กล่องสี</button>
+              <button class="ghost small" data-kind="livesub" title="คำพูดจากไมค์ขึ้นเป็นซับไทยบนภาพไลฟ์ (ช้ากว่าเสียงประมาณ 3–5 วินาที)">💬 ซับสด</button>
             </div>
           </div>
           <div class="live-props" id="liveProps"></div>
@@ -544,6 +659,8 @@
       <button id="liveNet" class="ghost small">📶 ทดสอบเน็ต</button>
       <span id="liveNetText" class="muted live-small"></span>
       <span class="ip-gap"></span>
+      <button id="liveSubToggle" class="ghost small hidden" title="เปิด/ปิดซับสด — กดได้ระหว่างไลฟ์ ช่องไม่ต้องต่อใหม่"></button>
+      <span id="liveSubText" class="muted live-small"></span>
       <span id="liveStats" class="muted live-small"></span>
       <button id="liveGo" class="primary live-go">🔴 เริ่มไลฟ์</button>
     </section>
@@ -839,5 +956,6 @@
   <script src="subs.js"></script>
   <script src="live.js"></script>
   <script src="app.js"></script>
+  <script src="cover.js"></script>
 </body>
 </html>

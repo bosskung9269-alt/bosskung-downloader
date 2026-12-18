@@ -97,7 +97,7 @@ pub(crate) fn runtime() -> Vec<PackFile> {
     RUNTIME.to_vec()
 }
 
-fn needed(mode: Mode) -> Vec<PackFile> {
+pub(crate) fn needed(mode: Mode) -> Vec<PackFile> {
     let mut v = RUNTIME.to_vec();
     v.extend(MODELS.iter().filter(|m| m.0 == format!("{}.onnx", mode.model())).copied());
     v
@@ -290,7 +290,7 @@ fn run(tools: &Tools, req: &StemRequest, engine: &mut Option<Engine>, report: &d
     }
 }
 
-const CANCELLED: &str = "\u{0}cancelled";
+pub(crate) const CANCELLED: &str = "\u{0}cancelled";
 
 fn separate_job(
     tools: &Tools,
@@ -398,14 +398,14 @@ pub fn discard(folder: &str) {
     }
 }
 
-type Writer = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
+pub(crate) type Writer = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
 
-fn wav_writer(p: &Path) -> Result<Writer, String> {
+pub(crate) fn wav_writer(p: &Path) -> Result<Writer, String> {
     let spec = hound::WavSpec { channels: 2, sample_rate: SAMPLE_RATE, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     hound::WavWriter::create(p, spec).map_err(|e| format!("เขียนไฟล์ไม่ได้: {e}"))
 }
 
-fn finish(writers: Vec<Writer>) -> Result<(), String> {
+pub(crate) fn finish(writers: Vec<Writer>) -> Result<(), String> {
     for w in writers {
         w.finalize().map_err(|e| format!("เขียนไฟล์ไม่ได้: {e}"))?;
     }
@@ -577,7 +577,7 @@ pub fn decode(tools: &Tools, file: &Path) -> Result<(Vec<f32>, Vec<f32>), String
     Ok((l, r))
 }
 
-fn to_mp3(tools: &Tools, wav: &Path, mp3: &Path) -> Result<(), String> {
+pub(crate) fn to_mp3(tools: &Tools, wav: &Path, mp3: &Path) -> Result<(), String> {
     let out = ffmpeg(tools)?
         .args(["-v", "error", "-y", "-i"])
         .arg(wav)
@@ -592,7 +592,7 @@ fn to_mp3(tools: &Tools, wav: &Path, mp3: &Path) -> Result<(), String> {
 }
 
 /// Downloads a link's best audio into `dir` (no conversion: FFmpeg decodes it afterwards).
-fn fetch_audio(tools: &Tools, url: &str, dir: &Path, report: &dyn Fn(Progress), stop: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+pub(crate) fn fetch_audio(tools: &Tools, url: &str, dir: &Path, report: &dyn Fn(Progress), stop: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let mut c = ytdlp(tools);
     c.args(["--no-playlist", "--newline", "-f", "bestaudio/best", "-o", "%(title).100B.%(ext)s", "--print", "after_move:BKFILE %(filepath)s", "-P"])
         .arg(dir);
@@ -761,7 +761,7 @@ pub(crate) fn safe_file_name(s: &str) -> String {
     if t.is_empty() { "เพลง".into() } else { t }
 }
 
-fn unique_dir(parent: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_dir(parent: &Path, name: &str) -> PathBuf {
     let first = parent.join(name);
     if !first.exists() {
         return first;
