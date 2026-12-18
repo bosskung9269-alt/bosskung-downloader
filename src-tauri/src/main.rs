@@ -494,6 +494,15 @@ fn cover_start(req: cover::job::CoverRequest, state: State<'_, AppState>) -> u64
     state.cover.start(req)
 }
 
+/// The selected voice's sample with an effects preset on it, to hear before making a cover.
+#[tauri::command]
+async fn cover_fx_preview(voice: String, fx: String, amount: f32, state: State<'_, AppState>) -> Result<String, String> {
+    let tools = state.tools.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || cover::job::fx_preview(&tools, &cover::library::root(), &voice, &fx, amount))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// The key of a song file (None when it can't be told), shown on the key control.
 #[tauri::command]
 async fn cover_song_key(path: String, state: State<'_, AppState>) -> Result<Option<cover::key::SongKey>, String> {
@@ -788,6 +797,8 @@ fn main() {
             let _ = std::fs::create_dir_all(cover::library::root());
             let _ = app.asset_protocol_scope().allow_directory(cover::library::root(), true);
             let _ = app.asset_protocol_scope().allow_directory(cover::job::out_dir(), false);
+            let _ = std::fs::create_dir_all(cover::fx::preview_root());
+            let _ = app.asset_protocol_scope().allow_directory(cover::fx::preview_root(), false);
             let fonts = Arc::new(burn::FONTS.iter().filter_map(|f| app.asset_resolver().get(f.to_string()).map(|a| (f.to_string(), a.bytes))).collect::<Vec<_>>());
             let _ = app.asset_protocol_scope().allow_directory(burn::work_root(), false);
             let _ = app.asset_protocol_scope().allow_directory(inpaint::work_root(), false);
@@ -800,6 +811,7 @@ fn main() {
             take_link,
             cover_missing,
             cover_start,
+            cover_fx_preview,
             cover_cancel,
             cover_song_key,
             voices_list,

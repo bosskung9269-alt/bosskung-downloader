@@ -853,3 +853,5 @@ button.link:hover { text-decoration: underline; background: none; }
 .cv-fx-card b { font-size: 13px; }
 .cv-fx-card small { font-size: 11px; line-height: 1.3; }
 .cv-key input:disabled { opacity: .4; }
+.cv-fx-play { display: flex; align-items: center; gap: 10px; margin: 10px 0 2px; flex-wrap: wrap; }
+#cvFxPlay.playing { border-color: var(--accent); color: var(--accent2); }

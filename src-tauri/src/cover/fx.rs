@@ -119,6 +119,28 @@ pub fn impulse(rt60: f32, predelay_ms: f32, sr: u32) -> [Vec<f32>; 2] {
     out
 }
 
+/// ffmpeg arguments for hearing a preset on a voice's short sample (vocals alone, no music):
+/// `plan` must have been made with the impulse as "[1:a]".
+pub fn preview_args(sample: &Path, ir: Option<&Path>, plan: &Plan, out: &Path) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-v".into(), "error".into(), "-y".into(), "-i".into(), sample.to_string_lossy().into_owned()];
+    if let (Some(ir), Some(_)) = (ir, plan.reverb) {
+        a.extend(["-i".into(), ir.to_string_lossy().into_owned()]);
+    }
+    a.extend([
+        "-filter_complex".into(),
+        format!("[0:a]aresample=44100,pan=stereo|c0=c0|c1=c0[vin];{};[vout]alimiter=limit=0.98[p]", plan.graph),
+        "-map".into(), "[p]".into(),
+        "-c:a".into(), "libmp3lame".into(), "-b:a".into(), "192k".into(),
+        out.to_string_lossy().into_owned(),
+    ]);
+    a
+}
+
+/// Where previews are written (the page may play files from here).
+pub fn preview_root() -> std::path::PathBuf {
+    std::env::temp_dir().join("BossKung Downloader").join("fx-preview")
+}
+
 /// Write the impulse for `plan` as a 32-bit float stereo wav.
 pub fn write_impulse(path: &Path, rt60: f32, predelay_ms: f32, sr: u32) -> Result<(), String> {
     let [l, r] = impulse(rt60, predelay_ms, sr);
@@ -146,6 +168,25 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), PRESETS.len(), "ids must be unique");
+    }
+
+    #[test]
+    fn the_preview_runs_the_chain_on_the_voice_sample_alone() {
+        let plan = plan("hall", 1.0, "[1:a]").unwrap();
+        let a = preview_args(Path::new("s.mp3"), Some(Path::new("ir.wav")), &plan, Path::new("fx-1.mp3"));
+        assert_eq!(&a[3..7], ["-i", "s.mp3", "-i", "ir.wav"]);
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.starts_with("[0:a]aresample=44100,pan=stereo|c0=c0|c1=c0[vin];[vin]highpass"), "{f}");
+        assert!(f.contains("[vwet][1:a]afir") && f.ends_with("[vout];[vout]alimiter=limit=0.98[p]"), "{f}");
+        assert_eq!(a.last().unwrap(), "fx-1.mp3");
+        // no reverb: no impulse input
+        let dry = plan_dry();
+        let a = preview_args(Path::new("s.mp3"), Some(Path::new("ir.wav")), &dry, Path::new("o.mp3"));
+        assert_eq!(a.iter().filter(|x| *x == "-i").count(), 1);
+    }
+
+    fn plan_dry() -> Plan {
+        plan("pop", 0.0, "[1:a]").unwrap()
     }
 
     #[test]

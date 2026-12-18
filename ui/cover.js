@@ -111,6 +111,13 @@ function amountText(pct) {
   return `${w} (${a}%)`;
 }
 
+/** Why the effect preview can't play yet ('' = it can). */
+function previewHint(v) {
+  if (!v) return 'เลือกเสียงจากคลังด้านบนก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้';
+  if (!v.sample_path) return 'เสียงนี้ยังไม่มีตัวอย่าง ทำ AI Cover สักเพลงก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้';
+  return '';
+}
+
 function kindText(kind) {
   const m = /^(v\d)-(\d+k)$/.exec(kind || '');
   return m ? `RVC ${m[1]} · ${m[2]}` : 'RVC';
@@ -152,7 +159,7 @@ function source(text) {
   return { value: t, link, title };
 }
 
-const api = { filterVoices, keyName, keyText, rangeText, shifts, rangeNote, splitShift, coverText, FX, fxName, amountText, kindText, stageText, overall, source };
+const api = { filterVoices, keyName, keyText, rangeText, shifts, rangeNote, splitShift, coverText, FX, fxName, amountText, previewHint, kindText, stageText, overall, source };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -209,6 +216,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       ? `${avatar(v)}<div><div class="cv-name">${esc(v.name)}</div><div class="cv-meta muted">${esc(C.kindText(v.kind))}</div></div>`
       : '<span class="muted">เลือกเสียงจากคลังด้านบนก่อน</span>';
     $('cvStart').disabled = !(v && cv.src);
+    renderPreview();
   }
 
   // the song key (music + vocals) and the singer's range (vocals; the music follows to stay in key)
@@ -241,12 +249,70 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   }
   $('cvFx').addEventListener('click', (e) => {
     const b = e.target.closest('[data-fx]');
-    if (b) { cv.fx = b.dataset.fx; renderFx(); }
+    if (b) { cv.fx = b.dataset.fx; renderFx(); previewAgain(0); }
   });
   $('cvAmount').value = saved.amount != null ? saved.amount : 100;
-  $('cvAmount').oninput = renderFx;
+  $('cvAmount').oninput = () => { renderFx(); previewAgain(250); };
+
+  // hear the preset on the chosen voice's sample; changing the preset while it plays carries on
+  // from the same moment with the new sound
+  const fxPlayer = new Audio();
+  let fxSeq = 0;
+  let fxTimer = null;
+  const fxState = { on: false, busy: false };
+  function renderPreview() {
+    const v = cv.voices.find((x) => x.id === cv.sel);
+    const hint = C.previewHint(v);
+    const b = $('cvFxPlay');
+    b.disabled = !!hint;
+    b.textContent = fxState.busy ? '… กำลังทำตัวอย่าง' : fxState.on ? '■ หยุดฟัง' : '▶ ฟังตัวอย่าง';
+    b.classList.toggle('playing', fxState.on);
+    $('cvFxHint').textContent = hint || (fxState.on ? `ฟังเสียง "${v.name}" ใส่เอฟเฟกต์ ${C.fxName(cv.fx) || 'ไม่ใส่ (เสียงสด)'} · เปลี่ยน Preset ได้ระหว่างฟัง` : '');
+  }
+  function stopPreview() {
+    fxSeq++;
+    clearTimeout(fxTimer);
+    fxPlayer.pause();
+    fxState.on = false;
+    fxState.busy = false;
+    renderPreview();
+  }
+  async function preview() {
+    const v = cv.voices.find((x) => x.id === cv.sel);
+    if (C.previewHint(v)) return;
+    const seq = ++fxSeq;
+    const at = fxState.on ? fxPlayer.currentTime : 0;
+    fxState.busy = true;
+    renderPreview();
+    let path;
+    try {
+      path = await invoke('cover_fx_preview', { voice: v.id, fx: cv.fx, amount: (Number($('cvAmount').value) || 0) / 100 });
+    } catch (e) {
+      if (seq !== fxSeq) return;
+      fxState.busy = false; fxState.on = false;
+      renderPreview();
+      $('cvFxHint').textContent = String(e);
+      return;
+    }
+    if (seq !== fxSeq) return; // a newer preview was asked for meanwhile
+    if (cv.playing) { player.pause(); cv.playing = null; renderVoices(); }
+    fxPlayer.src = fileSrc(path);
+    fxPlayer.currentTime = at;
+    fxPlayer.play().catch(() => {});
+    fxState.busy = false;
+    fxState.on = true;
+    renderPreview();
+  }
+  function previewAgain(ms) {
+    if (!fxState.on && !fxState.busy) return;
+    clearTimeout(fxTimer);
+    fxTimer = setTimeout(preview, ms);
+  }
+  fxPlayer.onended = () => { fxState.on = false; renderPreview(); };
+  $('cvFxPlay').onclick = () => (fxState.on || fxState.busy ? stopPreview() : preview());
 
   function select(id) {
+    if (id !== cv.sel && (fxState.on || fxState.busy)) stopPreview();
     cv.sel = id;
     const v = cv.voices.find((x) => x.id === id);
     if (v) { const s = C.splitShift(v.key, v.range); setKey(s.key); setRange(s.range); }
@@ -258,6 +324,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   player.onended = () => { cv.playing = null; renderVoices(); };
   function play(v) {
     if (cv.playing === v.id) { player.pause(); cv.playing = null; renderVoices(); return; }
+    if (fxState.on || fxState.busy) stopPreview();
     player.src = fileSrc(v.sample_path);
     player.play().catch(() => {});
     cv.playing = v.id;
@@ -460,5 +527,6 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   setKey(0);
   setRange(0);
   renderFx();
+  renderPreview();
   renderJobs();
 }

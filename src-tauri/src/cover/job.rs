@@ -162,6 +162,38 @@ pub fn mix_args_fx(music: &Path, vocals: &Path, out: &Path, shift: f32, fx: Opti
     a
 }
 
+/// A voice's sample with preset `fx` on it, as a file the page can play; "none" gives the
+/// sample itself. Older previews are removed.
+pub fn fx_preview(tools: &Tools, root: &Path, voice: &str, fx: &str, amount: f32) -> Result<String, String> {
+    let meta = library::read_meta(root, voice)?;
+    let sample = library::dir(root, voice).map(|d| d.join(&meta.sample)).filter(|p| !meta.sample.is_empty() && p.is_file());
+    let sample = sample.ok_or("ยังไม่มีตัวอย่างของเสียงนี้ ทำ AI Cover ด้วยเสียงนี้สักเพลงก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้")?;
+    let Some(plan) = super::fx::plan(fx, amount, "[1:a]") else {
+        return Ok(sample.to_string_lossy().into_owned());
+    };
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = super::fx::preview_root();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for old in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        if old.file_name().to_string_lossy().starts_with("fx-") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let ir = plan.reverb.map(|(rt60, pre)| (dir.join(format!("ir-{rt60}-{pre}.wav")), rt60, pre));
+    if let Some((p, rt60, pre)) = &ir {
+        if !p.is_file() {
+            super::fx::write_impulse(p, *rt60, *pre, 44100)?;
+        }
+    }
+    let out = dir.join(format!("fx-{}-{}.mp3", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let args = super::fx::preview_args(&sample, ir.as_ref().map(|i| i.0.as_path()), &plan, &out);
+    let r = stems::ffmpeg(tools)?.args(args).output().map_err(|e| format!("เปิด FFmpeg ไม่ได้: {e}"))?;
+    if !out.is_file() {
+        return Err(format!("ทำตัวอย่างไม่ได้: {}", String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or("").trim()));
+    }
+    Ok(out.to_string_lossy().into_owned())
+}
+
 pub struct CoverQueue {
     tx: Mutex<Sender<(u64, CoverRequest)>>,
     next: AtomicU64,
@@ -500,6 +532,40 @@ mod tests {
         assert!(f.contains("pan=stereo|c0=c0|c1=c0") && f.contains("amix=inputs=2:duration=first:normalize=0"));
         assert_eq!(a.last().unwrap(), "out.mp3");
         assert_eq!(&a[3..7], ["-i", "m.wav", "-i", "v.wav"]);
+    }
+
+    #[test]
+    fn previewing_needs_a_sample_and_none_plays_it_dry() {
+        let root = std::env::temp_dir().join(format!("bk-fxprev-{}", std::process::id()));
+        let tools = crate::downloader::find_tools(None);
+        std::fs::create_dir_all(root.join("v1-a")).unwrap();
+        library::write_meta(&root, &library::Meta { id: "v1-a".into(), name: "ก".into(), ..Default::default() }).unwrap();
+        let e = fx_preview(&tools, &root, "v1-a", "pop", 1.0).unwrap_err();
+        assert!(e.contains("ยังไม่มีตัวอย่าง"), "{e}");
+        std::fs::write(root.join("v1-a").join("sample-1.mp3"), b"mp3").unwrap();
+        library::write_meta(&root, &library::Meta { id: "v1-a".into(), name: "ก".into(), sample: "sample-1.mp3".into(), ..Default::default() }).unwrap();
+        let dry = fx_preview(&tools, &root, "v1-a", "none", 1.0).unwrap();
+        assert!(dry.ends_with("sample-1.mp3"), "{dry}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preview on a real sample: BK_SAMPLE (an mp3), BK_FFMPEG_DIR.
+    #[test]
+    #[ignore]
+    fn preview_a_real_sample() {
+        let root = std::env::temp_dir().join(format!("bk-fxprev-real-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("v1-a")).unwrap();
+        std::fs::copy(std::env::var("BK_SAMPLE").unwrap(), root.join("v1-a").join("sample-1.mp3")).unwrap();
+        library::write_meta(&root, &library::Meta { id: "v1-a".into(), name: "ก".into(), sample: "sample-1.mp3".into(), ..Default::default() }).unwrap();
+        let mut tools = crate::downloader::find_tools(None);
+        tools.ffmpeg_dir = Some(PathBuf::from(std::env::var("BK_FFMPEG_DIR").unwrap()));
+        for fx in ["pop", "luktung", "hall", "hiphop"] {
+            let t = std::time::Instant::now();
+            let out = fx_preview(&tools, &root, "v1-a", fx, 1.0).unwrap();
+            let n = std::fs::metadata(&out).unwrap().len();
+            println!("{fx}: {out} {n} bytes in {:?}", t.elapsed());
+            assert!(n > 10_000);
+        }
     }
 
     /// The whole job on a real song: BK_PACK (all pack files), BK_PTH (an RVC .pth), BK_SONG.

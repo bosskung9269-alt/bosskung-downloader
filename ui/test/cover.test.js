@@ -131,3 +131,9 @@ test('the reverb amount reads in words', () => {
   assert.strictEqual(C.amountText(160), 'ก้องมาก (160%)');
   assert.strictEqual(C.amountText(200), 'ก้องสุด (200%)');
 });
+
+test('the effect preview needs a chosen voice with a sample', () => {
+  assert.strictEqual(C.previewHint(null), 'เลือกเสียงจากคลังด้านบนก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้');
+  assert.strictEqual(C.previewHint({ sample_path: null }), 'เสียงนี้ยังไม่มีตัวอย่าง ทำ AI Cover สักเพลงก่อน แล้วจะฟังตัวอย่างเอฟเฟกต์ได้');
+  assert.strictEqual(C.previewHint({ sample_path: 'C:\\v\\sample-1.mp3' }), '');
+});

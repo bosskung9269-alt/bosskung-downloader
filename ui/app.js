@@ -3775,6 +3775,7 @@ function devStub() {
         }
         if (cmd === 'cover_pick') return args.kind === 'pth' ? 'C:\\Models\\MyVoice_e300.pth' : args.kind === 'image' ? 'C:\\Pics\\me.png' : 'C:\\Users\\you\\Music\\เพลงตัวอย่าง.mp3';
         if (cmd === 'cover_song_key') return /ไม่รู้คีย์/.test(args.path) ? null : { tonic: 7, minor: false, confidence: 0.2 };
+        if (cmd === 'cover_fx_preview') { const v = coverVoices.find((x) => x.id === args.voice); if (!v || !v.sample_path) throw 'ยังไม่มีตัวอย่างของเสียงนี้'; return v.sample_path; }
         if (cmd === 'cover_missing') return coverPack ? 0 : 560 << 20;
         if (cmd === 'cover_cancel') { stopped.add('c' + args.id); return; }
         if (cmd === 'cover_start') {
