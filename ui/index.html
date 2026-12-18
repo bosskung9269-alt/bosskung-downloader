@@ -526,6 +526,16 @@
         </span>
       </div>
       <p class="hint muted cv-key-help">ใช้เมื่อเสียงที่เลือกเป็นคนละเพศกับนักร้องเดิม เริ่มที่ ±12 (1 ออกเตฟ) ถ้าสูงหรือต่ำไปค่อยเลื่อนทีละคีย์ ดนตรีจะขยับตามให้คีย์ตรงกันเอง</p>
+      <div class="cv-fx">
+        <div class="cv-fx-head"><b>เอฟเฟกต์เสียงร้อง</b> <span class="muted">ใส่ให้เสียงร้องเหมือนผ่านการมิกซ์มาแล้ว · ไฟล์เสียงร้องแยกยังเป็นเสียงสด ไม่ใส่เอฟเฟกต์</span></div>
+        <div id="cvFx" class="cv-fx-grid"></div>
+        <div class="cv-key">
+          <label for="cvAmount">ความก้อง</label>
+          <input id="cvAmount" type="range" min="0" max="200" step="10" value="100">
+          <b id="cvAmountText">ปกติ (100%)</b>
+          <span class="muted cv-key-note">เสียงก้องและเอคโค่ เทียบกับ Preset ที่เลือก</span>
+        </div>
+      </div>
       <div class="stem-go">
         <p class="hint muted">แยกเสียงร้อง → ร้องใหม่ด้วยเสียงที่เลือก → รวมกับดนตรีเดิม · ทำงานในเครื่องนี้ทั้งหมด · ได้ไฟล์ MP3 และเสียงร้องแยก ในโฟลเดอร์ <b>AI Cover</b></p>
         <button id="cvStart" class="primary big" disabled>สร้าง AI Cover</button>

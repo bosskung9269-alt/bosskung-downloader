@@ -59,6 +59,15 @@ pub struct CoverRequest {
     pub octave: i32,
     #[serde(default)]
     pub title: String,
+    /// vocal effects preset ("" / "none" = none) and how wet (0..2, 1 = as the preset)
+    #[serde(default)]
+    pub fx: String,
+    #[serde(default = "one")]
+    pub amount: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl CoverRequest {
@@ -116,22 +125,41 @@ pub fn level_gain(original: f32, new: f32) -> f32 {
 
 /// ffmpeg arguments: music (44.1 kHz stereo wav, moved `shift` semitones) + vocals (mono,
 /// voice rate) -> mp3.
+#[cfg(test)]
 pub fn mix_args(music: &Path, vocals: &Path, out: &Path, shift: f32) -> Vec<String> {
+    mix_args_fx(music, vocals, out, shift, None, None)
+}
+
+/// The same, with the vocals going through an effects `plan` first; a plan with reverb reads
+/// its impulse from `ir` as the third input ("[2:a]").
+pub fn mix_args_fx(music: &Path, vocals: &Path, out: &Path, shift: f32, fx: Option<&super::fx::Plan>, ir: Option<&Path>) -> Vec<String> {
     let (pre, m) = if shift.abs() < 0.01 {
         (String::new(), "[0:a]")
     } else {
         (format!("[0:a]rubberband=pitch={:.6}:pitchq=quality[mu];", 2f64.powf(shift as f64 / 12.0)), "[mu]")
     };
-    vec![
+    let (vocal, v) = match fx {
+        Some(p) => (format!("[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[vin];{};", p.graph), "[vout]"),
+        None => ("[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v];".to_string(), "[v]"),
+    };
+    let mut a: Vec<String> = vec![
         "-v".into(), "error".into(), "-y".into(),
         "-i".into(), music.to_string_lossy().into_owned(),
         "-i".into(), vocals.to_string_lossy().into_owned(),
+    ];
+    if let (Some(p), Some(ir)) = (fx, ir) {
+        if p.reverb.is_some() {
+            a.extend(["-i".into(), ir.to_string_lossy().into_owned()]);
+        }
+    }
+    a.extend([
         "-filter_complex".into(),
-        format!("{pre}[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v];{m}[v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[m]"),
+        format!("{pre}{vocal}{m}{v}amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[m]"),
         "-map".into(), "[m]".into(),
         "-c:a".into(), "libmp3lame".into(), "-b:a".into(), "320k".into(),
         out.to_string_lossy().into_owned(),
-    ]
+    ]);
+    a
 }
 
 pub struct CoverQueue {
@@ -356,7 +384,13 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
     std::fs::create_dir_all(dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
     let name = stems::safe_file_name(&format!("{title} (AI Cover - {})", meta.name));
     let cover = stems::unique_file(dir, &name, "mp3");
-    let st = stems::ffmpeg(tools)?.args(mix_args(&wavs[1], &vocals_wav, &cover, req.music_shift())).status().map_err(|e| e.to_string())?;
+    let plan = super::fx::plan(&req.fx, req.amount, "[2:a]");
+    let ir = temp.join("reverb.wav");
+    if let Some((rt60, pre)) = plan.as_ref().and_then(|p| p.reverb) {
+        super::fx::write_impulse(&ir, rt60, pre, 44100)?;
+    }
+    let args = mix_args_fx(&wavs[1], &vocals_wav, &cover, req.music_shift(), plan.as_ref(), Some(&ir));
+    let st = stems::ffmpeg(tools)?.args(args).status().map_err(|e| e.to_string())?;
     if !st.success() {
         return Err("รวมเสียงร้องกับดนตรีไม่สำเร็จ".into());
     }
@@ -405,7 +439,7 @@ mod tests {
 
     #[test]
     fn vocals_go_where_asked_and_the_music_follows_to_stay_in_key() {
-        let r = |key: f32, range: i32| CoverRequest { source: String::new(), voice: String::new(), key, octave: 0, range: Some(range), title: String::new() };
+        let r = |key: f32, range: i32| CoverRequest { source: String::new(), voice: String::new(), key, octave: 0, range: Some(range), title: String::new(), fx: String::new(), amount: 1.0 };
         let both = |q: CoverRequest| (q.vocal_shift(), q.music_shift());
         assert_eq!(both(r(2.0, 0)), (2.0, 2.0)); // song key: everything moves
         assert_eq!(both(r(0.0, 12)), (12.0, 0.0)); // whole octave: music untouched
@@ -443,6 +477,23 @@ mod tests {
     }
 
     #[test]
+    fn vocal_effects_run_between_the_vocals_and_the_mix_with_the_impulse_as_third_input() {
+        let plan = super::super::fx::plan("pop", 1.0, "[2:a]").unwrap();
+        let a = mix_args_fx(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"), 0.0, Some(&plan), Some(Path::new("ir.wav")));
+        assert_eq!(&a[3..9], ["-i", "m.wav", "-i", "v.wav", "-i", "ir.wav"]);
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.contains("pan=stereo|c0=c0|c1=c0[vin];[vin]highpass"), "{f}");
+        assert!(f.contains("[vout]amix=inputs=2") || f.contains("[0:a][vout]amix"), "{f}");
+        // without reverb there is no third input
+        let dry = super::super::fx::plan("pop", 0.0, "[2:a]").unwrap();
+        let a = mix_args_fx(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"), 0.0, Some(&dry), Some(Path::new("ir.wav")));
+        assert_eq!(a.iter().filter(|x| *x == "-i").count(), 2);
+        // the request: no fx field = no effects, amount defaults to as the preset
+        let old: CoverRequest = serde_json::from_str(r#"{"source":"a","voice":"b"}"#).unwrap();
+        assert_eq!((old.fx.as_str(), old.amount), ("", 1.0));
+    }
+
+    #[test]
     fn mix_puts_mono_vocals_in_both_ears_over_the_music() {
         let a = mix_args(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"), 0.0);
         let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
@@ -468,7 +519,7 @@ mod tests {
         std::env::set_var("BK_PACK", &pack);
         let key = std::env::var("BK_KEY").ok().and_then(|k| k.parse().ok()).unwrap_or(0.0);
         let range = std::env::var("BK_RANGE").ok().and_then(|k| k.parse().ok());
-        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key, octave: 0, range, title: String::new() };
+        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key, octave: 0, range, title: String::new(), fx: std::env::var("BK_FX").unwrap_or_default(), amount: 1.0 };
         let mut loaded = Loaded::default();
         let t0 = std::time::Instant::now();
         let last = std::sync::Mutex::new(String::new());

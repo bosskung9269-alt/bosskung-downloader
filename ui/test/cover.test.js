@@ -114,3 +114,20 @@ test('a cover job says the music key and the singer range', () => {
   assert.strictEqual(C.coverText(null, -1, -12), 'ลง 1 คีย์ · ร้องต่ำลง 1 ออกเตฟ');
   assert.strictEqual(C.coverText(null, 0, 0), '');
 });
+
+test('vocal effect presets: none first, every card named and described', () => {
+  assert.strictEqual(C.FX[0].id, 'none');
+  assert.deepStrictEqual(C.FX.map((f) => f.id), ['none', 'pop', 'ballad', 'luktung', 'hiphop', 'rock', 'acoustic', 'hall']);
+  assert.ok(C.FX.every((f) => f.name && f.desc && f.icon));
+  assert.strictEqual(C.fxName('luktung'), 'ลูกทุ่ง');
+  assert.strictEqual(C.fxName('none'), '');
+  assert.strictEqual(C.fxName('nope'), '');
+});
+
+test('the reverb amount reads in words', () => {
+  assert.strictEqual(C.amountText(0), 'แห้ง ไม่มีเสียงก้อง');
+  assert.strictEqual(C.amountText(50), 'ก้องน้อย (50%)');
+  assert.strictEqual(C.amountText(100), 'ปกติ (100%)');
+  assert.strictEqual(C.amountText(160), 'ก้องมาก (160%)');
+  assert.strictEqual(C.amountText(200), 'ก้องสุด (200%)');
+});

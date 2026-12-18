@@ -88,6 +88,29 @@ function coverText(songKey, key, range) {
   return parts.join(' · ');
 }
 
+/** Vocal effect presets (the chains themselves are in src-tauri/src/cover/fx.rs). */
+const FX = [
+  { id: 'none', icon: '○', name: 'ไม่ใส่', desc: 'เสียงร้องจาก AI ตรง ๆ' },
+  { id: 'pop', icon: '🎙', name: 'สตูดิโอป๊อป', desc: 'ใส ชัด มีมิติ แบบเพลงสตูดิโอ' },
+  { id: 'ballad', icon: '🌙', name: 'บัลลาด', desc: 'นุ่ม อุ่น ก้องยาว' },
+  { id: 'luktung', icon: '🪕', name: 'ลูกทุ่ง', desc: 'เสียงเด่น มีเอคโค่แบบลูกทุ่ง' },
+  { id: 'hiphop', icon: '🎧', name: 'ฮิปฮอป/แร็ป', desc: 'แน่น ชิดหู ชัดทุกคำ' },
+  { id: 'rock', icon: '🎸', name: 'ร็อก', desc: 'หนา ดุ สู้เสียงกีตาร์' },
+  { id: 'acoustic', icon: '🪵', name: 'อะคูสติก', desc: 'เป็นธรรมชาติ ห้องเล็ก' },
+  { id: 'hall', icon: '🏛', name: 'คอนเสิร์ตฮอลล์', desc: 'ก้องกว้างแบบเวทีใหญ่' },
+];
+function fxName(id) {
+  const f = FX.find((x) => x.id === id);
+  return f && f.id !== 'none' ? f.name : '';
+}
+/** The reverb/echo amount, in percent of the preset (0..200). */
+function amountText(pct) {
+  const a = clampInt(pct, 0, 200);
+  if (!a) return 'แห้ง ไม่มีเสียงก้อง';
+  const w = a <= 60 ? 'ก้องน้อย' : a <= 140 ? 'ปกติ' : a < 200 ? 'ก้องมาก' : 'ก้องสุด';
+  return `${w} (${a}%)`;
+}
+
 function kindText(kind) {
   const m = /^(v\d)-(\d+k)$/.exec(kind || '');
   return m ? `RVC ${m[1]} · ${m[2]}` : 'RVC';
@@ -129,7 +152,7 @@ function source(text) {
   return { value: t, link, title };
 }
 
-const api = { filterVoices, keyName, keyText, rangeText, shifts, rangeNote, splitShift, coverText, kindText, stageText, overall, source };
+const api = { filterVoices, keyName, keyText, rangeText, shifts, rangeNote, splitShift, coverText, FX, fxName, amountText, kindText, stageText, overall, source };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -205,6 +228,23 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
     $('cvRange').value = Math.max(-12, Math.min(12, Math.round(Number(r) || 0)));
     showKey();
   }
+
+  // vocal effects: a preset card + how much reverb/echo; remembered for next time
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('cvFx')) || {}; } catch (e) { return {}; } })();
+  cv.fx = C.FX.some((f) => f.id === saved.fx) ? saved.fx : 'pop';
+  function renderFx() {
+    $('cvFx').innerHTML = C.FX.map((f) => `<button class="cv-fx-card${f.id === cv.fx ? ' sel' : ''}" data-fx="${f.id}" aria-pressed="${f.id === cv.fx}">
+      <span class="cv-fx-ic">${f.icon}</span><b>${esc(f.name)}</b><small class="muted">${esc(f.desc)}</small></button>`).join('');
+    $('cvAmount').disabled = cv.fx === 'none';
+    $('cvAmountText').textContent = cv.fx === 'none' ? '—' : C.amountText($('cvAmount').value);
+    localStorage.setItem('cvFx', JSON.stringify({ fx: cv.fx, amount: Number($('cvAmount').value) }));
+  }
+  $('cvFx').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fx]');
+    if (b) { cv.fx = b.dataset.fx; renderFx(); }
+  });
+  $('cvAmount').value = saved.amount != null ? saved.amount : 100;
+  $('cvAmount').oninput = renderFx;
 
   function select(id) {
     cv.sel = id;
@@ -362,9 +402,11 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
     }
     const key = Number($('cvKey').value) || 0;
     const range = Number($('cvRange').value) || 0;
-    const req = { source: cv.src.value, voice: v.id, key, range, title: cv.src.title || '' };
+    const fx = cv.fx;
+    const amount = (Number($('cvAmount').value) || 0) / 100;
+    const req = { source: cv.src.value, voice: v.id, key, range, fx, amount, title: cv.src.title || '' };
     const id = await invoke('cover_start', { req });
-    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, range, p: { state: 'queued' } });
+    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, range, fx, p: { state: 'queued' } });
     renderJobs();
     setSource(null);
   };
@@ -380,7 +422,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       return `<div class="job cv-job${done ? ' done' : ''}${p.state === 'error' ? ' err' : ''}" data-id="${j.id}">
         <div class="job-body">
           <div class="job-title">${esc(p.title || j.title)}</div>
-          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${(t => t ? ' · ' + esc(t) : '')(C.coverText(p.key || null, j.key, j.range))}</div>
+          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${(t => t ? ' · ' + esc(t) : '')(C.coverText(p.key || null, j.key, j.range))}${C.fxName(j.fx) ? ' · ✨ ' + esc(C.fxName(j.fx)) : ''}</div>
           ${busy ? `<div class="bar"><div class="fill" style="width:${C.overall(p).toFixed(1)}%"></div></div>` : ''}
           <div class="job-status">${esc(C.stageText(p))}</div>
           ${done && p.cover ? `<audio controls preload="none" src="${esc(fileSrc(p.cover))}"></audio>` : ''}
@@ -417,5 +459,6 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
 
   setKey(0);
   setRange(0);
+  renderFx();
   renderJobs();
 }
