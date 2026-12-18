@@ -3791,7 +3791,7 @@ function devStub() {
                 await new Promise((r) => setTimeout(r, 120));
               }
             }
-            v.uses++;
+            v.uses++; v.key = args.req.key; v.octave = args.req.octave;
             fire({ state: 'done', percent: 100, title: 'เพลงตัวอย่าง', voice: v.name, cover: 'C:\\Downloads\\AI Cover\\เพลงตัวอย่าง (AI Cover - ' + v.name + ').mp3' });
           }, 50);
           return id;

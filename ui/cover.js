@@ -38,6 +38,33 @@ function keyText(songKey, k) {
   return `${from} → ${to}${octText} (${k > 0 ? '+' : '−'}${Math.abs(k)})`;
 }
 
+/** The singer's range control: −1, 0, 1 octave (vocals only, so they stay in the song's key). */
+function rangeText(o) {
+  return o > 0 ? 'สูงขึ้น 1 ออกเตฟ' : o < 0 ? 'ต่ำลง 1 ออกเตฟ' : 'ช่วงเสียงเดิม';
+}
+
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+/** Song key (−6..6) and range (−1..1); a voice saved before the split kept one number that may
+ *  hold whole octaves (e.g. 12), which become the range. */
+function splitShift(key, octave) {
+  let k = Math.round(Number(key) || 0);
+  let o = clampInt(octave, -1, 1);
+  if (!o && Math.abs(k) > 6) {
+    o = clampInt(k / 12, -1, 1);
+    k -= 12 * o;
+  }
+  return { key: clampInt(k, -6, 6), octave: o };
+}
+
+/** A cover job's line: "G → A (+2) · ร้องสูงขึ้น 1 ออกเตฟ" ('' when nothing was changed and the key is unknown). */
+function coverText(songKey, key, octave) {
+  const k = Math.round(Number(key) || 0);
+  const parts = [];
+  if (songKey || k) parts.push(keyText(songKey, k));
+  if (octave) parts.push('ร้อง' + rangeText(octave));
+  return parts.join(' · ');
+}
+
 function kindText(kind) {
   const m = /^(v\d)-(\d+k)$/.exec(kind || '');
   return m ? `RVC ${m[1]} · ${m[2]}` : 'RVC';
@@ -79,7 +106,7 @@ function source(text) {
   return { value: t, link, title };
 }
 
-const api = { filterVoices, keyName, keyText, kindText, stageText, overall, source };
+const api = { filterVoices, keyName, keyText, rangeText, splitShift, coverText, kindText, stageText, overall, source };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Cover = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -88,7 +115,7 @@ else root.Cover = api;
 if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   const C = window.Cover;
   const NO_SONG = 'เลือกไฟล์เพลงก่อน แล้วจะบอกชื่อคีย์ให้ (เช่น G → A)';
-  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG };
+  const cv = { voices: [], sel: null, src: null, jobs: new Map(), playing: null, editing: null, songKey: null, keyNote: NO_SONG, octave: 0 };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   async function coverRefresh() {
@@ -139,16 +166,21 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   }
 
   function setKey(k) {
-    k = Math.max(-24, Math.min(24, Math.round(Number(k) || 0)));
+    k = Math.max(-6, Math.min(6, Math.round(Number(k) || 0)));
     $('cvKey').value = k;
     $('cvKeyText').textContent = C.keyText(cv.songKey, k);
     $('cvKeyNote').textContent = cv.keyNote;
   }
 
+  function setRange(o) {
+    cv.octave = Math.max(-1, Math.min(1, Math.round(Number(o) || 0)));
+    document.querySelectorAll('#cvRange [data-oct]').forEach((b) => b.classList.toggle('sel', Number(b.dataset.oct) === cv.octave));
+  }
+
   function select(id) {
     cv.sel = id;
     const v = cv.voices.find((x) => x.id === id);
-    if (v) setKey(v.key || 0);
+    if (v) { const s = C.splitShift(v.key, v.octave); setKey(s.key); setRange(s.octave); }
     renderVoices();
     renderSelected();
   }
@@ -283,6 +315,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   $('cvSrcClear').onclick = () => setSource(null);
   $('cvKey').oninput = () => setKey($('cvKey').value);
   document.querySelectorAll('#pageCover [data-key]').forEach((b) => (b.onclick = () => setKey(b.dataset.key)));
+  document.querySelectorAll('#cvRange [data-oct]').forEach((b) => (b.onclick = () => setRange(b.dataset.oct)));
 
   $('cvStart').onclick = async () => {
     const v = cv.voices.find((x) => x.id === cv.sel);
@@ -298,9 +331,10 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       if (!yes) return;
     }
     const key = Number($('cvKey').value) || 0;
-    const req = { source: cv.src.value, voice: v.id, key, title: cv.src.title || '' };
+    const octave = cv.octave;
+    const req = { source: cv.src.value, voice: v.id, key, octave, title: cv.src.title || '' };
     const id = await invoke('cover_start', { req });
-    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, p: { state: 'queued' } });
+    cv.jobs.set(id, { id, title: cv.src.title || cv.src.value, voice: v.name, key, octave, p: { state: 'queued' } });
     renderJobs();
     setSource(null);
   };
@@ -316,7 +350,7 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
       return `<div class="job cv-job${done ? ' done' : ''}${p.state === 'error' ? ' err' : ''}" data-id="${j.id}">
         <div class="job-body">
           <div class="job-title">${esc(p.title || j.title)}</div>
-          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${p.key ? ' · ' + esc(C.keyText(p.key, j.key)) : j.key ? ' · ' + esc(C.keyText(null, j.key)) : ''}</div>
+          <div class="job-sub muted">🎤 ${esc(p.voice || j.voice)}${(t => t ? ' · ' + esc(t) : '')(C.coverText(p.key || null, j.key, j.octave))}</div>
           ${busy ? `<div class="bar"><div class="fill" style="width:${C.overall(p).toFixed(1)}%"></div></div>` : ''}
           <div class="job-status">${esc(C.stageText(p))}</div>
           ${done && p.cover ? `<audio controls preload="none" src="${esc(fileSrc(p.cover))}"></audio>` : ''}
@@ -352,5 +386,6 @@ if (typeof document !== 'undefined' && document.getElementById('pageCover')) {
   });
 
   setKey(0);
+  setRange(0);
   renderJobs();
 }

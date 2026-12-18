@@ -75,3 +75,27 @@ test('the key control names the song key and the new one', () => {
   assert.strictEqual(C.keyText(null, 2), 'ขึ้น 2 คีย์');
   assert.strictEqual(C.keyText(null, -12), 'ลง 12 คีย์ (1 ออกเตฟ)');
 });
+
+test('the singer range: one octave up or down, or as is', () => {
+  assert.strictEqual(C.rangeText(1), 'สูงขึ้น 1 ออกเตฟ');
+  assert.strictEqual(C.rangeText(-1), 'ต่ำลง 1 ออกเตฟ');
+  assert.strictEqual(C.rangeText(0), 'ช่วงเสียงเดิม');
+});
+
+test('a voice remembered from before the split gets key and range apart', () => {
+  assert.deepStrictEqual(C.splitShift(12, 0), { key: 0, octave: 1 });
+  assert.deepStrictEqual(C.splitShift(-10, 0), { key: 2, octave: -1 });
+  assert.deepStrictEqual(C.splitShift(14, 0), { key: 2, octave: 1 });
+  assert.deepStrictEqual(C.splitShift(3, 0), { key: 3, octave: 0 });
+  assert.deepStrictEqual(C.splitShift(-2, 1), { key: -2, octave: 1 });
+  assert.deepStrictEqual(C.splitShift(30, 5), { key: 6, octave: 1 });
+  assert.deepStrictEqual(C.splitShift(undefined, undefined), { key: 0, octave: 0 });
+});
+
+test('a cover job says the song key and the singer range', () => {
+  const G = { tonic: 7, minor: false };
+  assert.strictEqual(C.coverText(G, 2, 0), 'G → A (+2)');
+  assert.strictEqual(C.coverText(G, 0, 1), 'G (คีย์เดิม) · ร้องสูงขึ้น 1 ออกเตฟ');
+  assert.strictEqual(C.coverText(null, -1, -1), 'ลง 1 คีย์ · ร้องต่ำลง 1 ออกเตฟ');
+  assert.strictEqual(C.coverText(null, 0, 0), '');
+});

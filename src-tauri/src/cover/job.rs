@@ -47,11 +47,23 @@ pub struct CoverRequest {
     /// a link (downloaded first) or a file on this computer
     pub source: String,
     pub voice: String,
-    /// semitones
+    /// the song's key change in semitones (−6..6): moves the music and the vocals together
     #[serde(default)]
     pub key: f32,
+    /// the singer's range in octaves (−1, 0, 1): moves the vocals only, so they stay in key
+    #[serde(default)]
+    pub octave: i32,
     #[serde(default)]
     pub title: String,
+}
+
+impl CoverRequest {
+    pub fn music_shift(&self) -> f32 {
+        self.key.clamp(-6.0, 6.0)
+    }
+    pub fn vocal_shift(&self) -> f32 {
+        self.music_shift() + 12.0 * self.octave.clamp(-1, 1) as f32
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -92,14 +104,20 @@ pub fn level_gain(original: f32, new: f32) -> f32 {
     (original / new).clamp(0.25, 4.0)
 }
 
-/// ffmpeg arguments: music (44.1 kHz stereo wav) + vocals (mono, voice rate) -> mp3.
-pub fn mix_args(music: &Path, vocals: &Path, out: &Path) -> Vec<String> {
+/// ffmpeg arguments: music (44.1 kHz stereo wav, moved `shift` semitones) + vocals (mono,
+/// voice rate) -> mp3.
+pub fn mix_args(music: &Path, vocals: &Path, out: &Path, shift: f32) -> Vec<String> {
+    let (pre, m) = if shift.abs() < 0.01 {
+        (String::new(), "[0:a]")
+    } else {
+        (format!("[0:a]rubberband=pitch={:.6}:pitchq=quality[mu];", 2f64.powf(shift as f64 / 12.0)), "[mu]")
+    };
     vec![
         "-v".into(), "error".into(), "-y".into(),
         "-i".into(), music.to_string_lossy().into_owned(),
         "-i".into(), vocals.to_string_lossy().into_owned(),
         "-filter_complex".into(),
-        "[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v];[0:a][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[m]".into(),
+        format!("{pre}[1:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v];{m}[v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[m]"),
         "-map".into(), "[m]".into(),
         "-c:a".into(), "libmp3lame".into(), "-b:a".into(), "320k".into(),
         out.to_string_lossy().into_owned(),
@@ -310,7 +328,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
         }
         let shared = loaded.shared.as_mut().unwrap();
         let voice = &mut loaded.voice.as_mut().unwrap().1;
-        let r = engine::convert(shared, voice, &vocals16, req.key, stop, &progress);
+        let r = engine::convert(shared, voice, &vocals16, req.vocal_shift(), stop, &progress);
         if r.is_err() {
             loaded.shared = None;
             loaded.voice = None;
@@ -328,7 +346,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
     std::fs::create_dir_all(dir).map_err(|e| format!("สร้างโฟลเดอร์ไม่ได้: {e}"))?;
     let name = stems::safe_file_name(&format!("{title} (AI Cover - {})", meta.name));
     let cover = stems::unique_file(dir, &name, "mp3");
-    let st = stems::ffmpeg(tools)?.args(mix_args(&wavs[1], &vocals_wav, &cover)).status().map_err(|e| e.to_string())?;
+    let st = stems::ffmpeg(tools)?.args(mix_args(&wavs[1], &vocals_wav, &cover, req.music_shift())).status().map_err(|e| e.to_string())?;
     if !st.success() {
         return Err("รวมเสียงร้องกับดนตรีไม่สำเร็จ".into());
     }
@@ -346,7 +364,7 @@ fn run(tools: &Tools, req: &CoverRequest, loaded: &mut Loaded, report: &dyn Fn(P
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    library::used(root, &req.voice, req.key, ok.then_some(sample.as_path()));
+    library::used(root, &req.voice, req.music_shift(), req.octave.clamp(-1, 1), ok.then_some(sample.as_path()));
 
     Ok(Progress {
         key: song_key,
@@ -376,8 +394,35 @@ mod tests {
     }
 
     #[test]
+    fn song_key_moves_music_and_vocals_range_moves_vocals_only() {
+        let r = |key: f32, octave: i32| CoverRequest { source: String::new(), voice: String::new(), key, octave, title: String::new() };
+        assert_eq!((r(2.0, 0).vocal_shift(), r(2.0, 0).music_shift()), (2.0, 2.0));
+        assert_eq!((r(0.0, 1).vocal_shift(), r(0.0, 1).music_shift()), (12.0, 0.0));
+        assert_eq!((r(-3.0, 1).vocal_shift(), r(-3.0, 1).music_shift()), (9.0, -3.0));
+        // out of range values are kept to −6..6 and one octave
+        assert_eq!((r(9.0, 3).vocal_shift(), r(9.0, 3).music_shift()), (18.0, 6.0));
+        assert_eq!(r(-9.0, -2).vocal_shift(), -18.0);
+        // old requests without octave still work
+        let old: CoverRequest = serde_json::from_str(r#"{"source":"a","voice":"b","key":1}"#).unwrap();
+        assert_eq!((old.octave, old.vocal_shift()), (0, 1.0));
+    }
+
+    #[test]
+    fn music_is_shifted_only_when_the_song_key_changes() {
+        let f = |shift: f32| {
+            let a = mix_args(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"), shift);
+            a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1].clone()
+        };
+        assert!(!f(0.0).contains("rubberband"));
+        let up = f(2.0);
+        assert!(up.contains("[0:a]rubberband=pitch=1.122462:pitchq=quality[mu]"), "{up}");
+        assert!(up.contains("[mu][v]amix"));
+        assert!(f(-12.0).contains("pitch=0.500000"));
+    }
+
+    #[test]
     fn mix_puts_mono_vocals_in_both_ears_over_the_music() {
-        let a = mix_args(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"));
+        let a = mix_args(Path::new("m.wav"), Path::new("v.wav"), Path::new("out.mp3"), 0.0);
         let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(f.contains("pan=stereo|c0=c0|c1=c0") && f.contains("amix=inputs=2:duration=first:normalize=0"));
         assert_eq!(a.last().unwrap(), "out.mp3");
@@ -399,7 +444,9 @@ mod tests {
             tools.ffmpeg_dir = Some(PathBuf::from(d));
         }
         std::env::set_var("BK_PACK", &pack);
-        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key: 0.0, title: String::new() };
+        let key = std::env::var("BK_KEY").ok().and_then(|k| k.parse().ok()).unwrap_or(0.0);
+        let octave = std::env::var("BK_OCTAVE").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
+        let req = CoverRequest { source: std::env::var("BK_SONG").unwrap(), voice: card.meta.id.clone(), key, octave, title: String::new() };
         let mut loaded = Loaded::default();
         let t0 = std::time::Instant::now();
         let last = std::sync::Mutex::new(String::new());
